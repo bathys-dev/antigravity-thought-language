@@ -1,6 +1,10 @@
 node_modules/
 _tmp/
 *.log
+*.tmp
+*.jsonl
+config.json
+popup_ui.json
 .env*
 .DS_Store
 Thumbs.db

@@ -1,14 +1,16 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "antigravity-thought-language",
   "displayName": "思維鏈翻譯",
-  "description": "Antigravity 思維鏈語言翻譯插件（Windows 原生變色龍原地覆蓋）：選取一小段英文「已思考」按 Ctrl+C，即先於本機比對 transcript.jsonl 並原地無縫覆蓋翻譯，支援框內獨立捲動、框外 60fps 跟隨頁面移動與跨螢幕混合 DPI。",
-  "version": "0.1.0",
+  "description": "Antigravity 思維鏈多語言原地翻譯插件（Windows 原生變色龍覆蓋）：介面自動跟隨 Antigravity 顯示語言並支援 45+ 種目標語言；選取一小段「已思考」按 Ctrl+C（或滑鼠右鍵複製），即於本機比對 transcript.jsonl 並原地無縫覆蓋翻譯，支援框內獨立捲動、框外 60fps 跟隨移動與跨螢幕混合 DPI。",
+  "version": "1.0.0",
+  "license": "LicenseRef-Apache-2.0-NC",
   "author": "bathys-dev",
   "repository": "https://github.com/bathys-dev/antigravity-thought-language",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "幫我打開思維鏈翻譯面板",
-    "思維鏈原地覆蓋翻譯怎麼使用？",
+    "思維鏈原地覆蓋翻譯怎麼切換翻譯語言？",
     "如何把思維鏈翻譯切換成 Gemini API 或本地 Ollama？"
   ]
 }

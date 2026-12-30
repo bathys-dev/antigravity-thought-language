@@ -80,6 +80,37 @@ test('WPF popup_host.ps1 boots in STA mode, handles show/update JSON-RPC, and ex
     const st = await waitFor((m) => m.type === 'selftest_result');
     assert.equal(st.ok, true, `Tracker self-test failed: ${st.detail}`);
 
+    // Verify Globe language picker, localized tooltips, and arrow-free header title
+    child.stdin.write(
+      `${JSON.stringify({
+        cmd: 'set_ui',
+        targetLang: 'es',
+        ui: {
+          headerTitle: 'Thought (Español)',
+          followAgLabel: '🌐 Follow Antigravity (English)',
+          tipLang: 'Select translation language',
+          tipClose: 'Close (Esc)',
+        },
+        languages: [
+          { code: 'zh-TW', nativeName: '繁體中文', enName: 'Traditional Chinese' },
+          { code: 'en', nativeName: 'English', enName: 'English' },
+          { code: 'ja', nativeName: '日本語', enName: 'Japanese' },
+          { code: 'es', nativeName: 'Español', enName: 'Spanish' },
+          { code: 'ko', nativeName: '한국어', enName: 'Korean' },
+        ],
+      })}\n`,
+    );
+    child.stdin.write('{"cmd":"selftest_ui","selectLang":"ja"}\n');
+    const uiRes = await waitFor((m) => m.type === 'selftest_ui_result');
+    assert.equal(uiRes.ok, true);
+    assert.equal(uiRes.headerTitle, 'Thought (Español)');
+    assert.equal(uiRes.tipLang, 'Select translation language');
+    assert.equal(uiRes.tipClose, 'Close (Esc)');
+    assert.ok(uiRes.menuItems >= 7);
+
+    const langPickEvent = await waitFor((m) => m.type === 'set_target_lang');
+    assert.equal(langPickEvent.targetLang, 'ja');
+
     child.stdin.write('{"cmd":"quit"}\n');
     const exitCode = await new Promise((resolve) => {
       child.on('exit', (code) => resolve(code));

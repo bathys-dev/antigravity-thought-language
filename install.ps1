@@ -9,14 +9,15 @@
 #>
 [CmdletBinding()]
 param(
-    [switch]$Force
+    [switch]$Force,
+    [string]$TargetName = 'antigravity-thought-language'
 )
 
 $ErrorActionPreference = 'Stop'
 
 $projectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $pluginsRoot = Join-Path $env:USERPROFILE '.gemini\config\plugins'
-$targetDir   = Join-Path $pluginsRoot 'antigravity-thought-language'
+$targetDir   = Join-Path $pluginsRoot $TargetName
 
 Write-Host "=== Antigravity Thought Language 插件安裝工具 ===" -ForegroundColor Cyan
 

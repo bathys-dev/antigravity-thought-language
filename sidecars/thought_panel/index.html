@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>思維鏈翻譯</title>
+  <title>Thought Translator</title>
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -16,10 +16,10 @@
           <path d="M4 6h9M8.5 4v2M6 6c0 4.5 2.5 7.5 6 9M11 6c-.5 3.5-2.5 6.5-6 8.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
           <path d="M13.5 19l3.5-9 3.5 9M14.7 16h4.6" stroke="var(--tt-primary)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
-        <h1 class="title">思維鏈翻譯</h1>
-        <span id="popup-badge" class="status-pill" title="左邊複製已思考時自動彈出懸浮視窗">
+        <h1 id="app-title" class="title">思維鏈翻譯</h1>
+        <span id="popup-badge" class="status-pill" title="複製「已思考」時自動原地覆蓋顯示譯文">
           <span class="status-dot"></span>
-          <span id="popup-badge-text">彈窗開啟中</span>
+          <span id="popup-badge-text">彈窗已啟用</span>
         </span>
       </div>
 
@@ -38,85 +38,87 @@
 
     <!-- Pure Embedded Google Translate Workspace -->
     <main class="workspace">
-      <!-- Output Box (Chinese Translation) -->
+      <!-- Output Box (Target Translation Language Picker + Output) -->
       <section class="pane output-pane">
         <div class="pane-head">
-          <span id="lang-label" class="pane-title">繁體中文譯文</span>
+          <select id="quick-target-lang" class="lang-select-pill" aria-label="Target Language">
+            <option value="auto">🌐 跟隨 Antigravity</option>
+          </select>
           <span id="provider-pill" class="provider-pill">Google 免費</span>
           <span class="spacer"></span>
           <button id="btn-copy-out" type="button" class="ghost-btn sm">複製譯文</button>
         </div>
         <div id="output-body" class="output-body is-placeholder">
-          在左側複製「已思考」內容，滑鼠旁會自動彈出懸浮翻譯窗並同步顯示於此；也可點右上角「⚡ 翻譯最新思考」，或直接在下方貼上文字翻譯。
+          在對話中選取一小段「已思考」按 Ctrl+C，即會自動原地覆蓋顯示譯文並同步於此；也可點右上角「⚡ 翻譯最新思考」，或在下方直接貼上文字翻譯。
         </div>
       </section>
 
-      <!-- Input Box (Source English) -->
+      <!-- Input Box (Source Text) -->
       <section class="pane input-pane">
         <div class="pane-head">
-          <span class="pane-title">英文原文（可自由輸入或貼上）</span>
+          <span id="source-title" class="pane-title">原文（可自由輸入或貼上）</span>
           <span class="spacer"></span>
           <button id="btn-clear-in" type="button" class="text-btn">清空</button>
         </div>
-        <textarea id="input-text" class="source-textarea" rows="6" placeholder="貼上或輸入英文內容（按 Ctrl + Enter 立即翻譯）…"></textarea>
+        <textarea id="input-text" class="source-textarea" rows="6" placeholder="貼上或輸入原文內容（按 Ctrl + Enter 立即翻譯）…"></textarea>
         <div class="input-foot">
-          <span class="shortcut-hint">Ctrl + Enter 快速翻譯</span>
+          <span id="shortcut-hint" class="shortcut-hint">Ctrl + Enter 快速翻譯</span>
           <button id="btn-translate" type="button" class="primary-btn">翻譯</button>
         </div>
       </section>
     </main>
 
     <!-- Minimal Settings Overlay -->
-    <section id="settings-panel" class="settings-panel hidden" aria-label="翻譯設定">
+    <section id="settings-panel" class="settings-panel hidden" aria-label="Settings">
       <div class="settings-scroll">
         <div class="settings-header">
-          <h2>設定</h2>
+          <h2 id="settings-title">設定</h2>
           <button id="btn-close-settings" type="button" class="icon-btn sm" title="關閉">✕</button>
         </div>
 
         <div class="form-group checkbox-row">
           <label class="checkbox-label">
             <input id="cfg-popup" type="checkbox" checked>
-            <span>左邊複製「已思考」時，自動在滑鼠旁彈出懸浮翻譯小視窗</span>
+            <span id="cfg-popup-label">複製「已思考」時，自動原地覆蓋顯示翻譯視窗</span>
           </label>
-          <div class="field-hint">僅在本機比對對話紀錄 <code>transcript.jsonl</code> 確認是思維鏈才彈窗；複製一般文字或密碼不會觸發也不會外傳。</div>
+          <div id="cfg-popup-hint" class="field-hint">僅在本機比對對話紀錄 transcript.jsonl 確認屬於思維鏈才觸發；複製一般文字或密碼不會觸發也不會外傳。</div>
         </div>
 
         <hr class="divider">
 
         <div class="form-group">
-          <label class="form-label">目標語言（0.1.0 繁體中文版）</label>
-          <div class="segmented" role="radiogroup">
-            <button type="button" class="seg-btn active" data-lang="zh-TW">繁體中文</button>
-          </div>
+          <label id="cfg-target-lang-label" class="form-label" for="cfg-target-lang">翻譯目標語言（可與插件介面語言不同）</label>
+          <select id="cfg-target-lang" class="field">
+            <option value="auto">🌐 跟隨 Antigravity</option>
+          </select>
         </div>
 
         <div class="form-group">
-          <label class="form-label" for="cfg-provider">翻譯引擎</label>
+          <label id="cfg-provider-label" class="form-label" for="cfg-provider">翻譯引擎</label>
           <select id="cfg-provider" class="field">
-            <option value="google_free">Google 免費翻譯（免 API Key）</option>
-            <option value="gemini">Google Gemini API（精準技術翻譯）</option>
-            <option value="openai">OpenAI 相容 API（自訂端點 / LM Studio）</option>
-            <option value="ollama">本地 Ollama 模型（完全離線）</option>
+            <option id="opt-provider-google" value="google_free">Google 免費翻譯（免 API Key）</option>
+            <option id="opt-provider-gemini" value="gemini">Google Gemini API（精準技術翻譯）</option>
+            <option id="opt-provider-openai" value="openai">OpenAI 相容 API（自訂端點 / LM Studio）</option>
+            <option id="opt-provider-ollama" value="ollama">本地 Ollama 模型（完全離線）</option>
           </select>
         </div>
 
         <div id="provider-gemini" class="provider-box hidden">
           <div class="form-group">
-            <label class="form-label" for="cfg-gemini-key">Gemini API Key</label>
+            <label id="lbl-gemini-key" class="form-label" for="cfg-gemini-key">Gemini API Key</label>
             <div class="key-row">
-              <input id="cfg-gemini-key" type="password" class="field" placeholder="輸入新 Key 或留空維持原值" autocomplete="off">
+              <input id="cfg-gemini-key" type="password" class="field" placeholder="API Key" autocomplete="off">
               <button id="btn-clear-gemini-key" type="button" class="ghost-btn sm hidden">清除</button>
             </div>
             <div id="hint-gemini-key" class="field-hint"></div>
           </div>
           <div class="form-row-2">
             <div class="form-group">
-              <label class="form-label" for="cfg-gemini-model">模型</label>
+              <label id="lbl-gemini-model" class="form-label" for="cfg-gemini-model">模型</label>
               <input id="cfg-gemini-model" type="text" class="field" placeholder="gemini-2.5-flash-lite">
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-gemini-url">API Base URL</label>
+              <label id="lbl-gemini-url" class="form-label" for="cfg-gemini-url">API Base URL</label>
               <input id="cfg-gemini-url" type="url" class="field" placeholder="https://generativelanguage.googleapis.com">
             </div>
           </div>
@@ -124,7 +126,7 @@
 
         <div id="provider-openai" class="provider-box hidden">
           <div class="form-group">
-            <label class="form-label" for="cfg-openai-key">API Key</label>
+            <label id="lbl-openai-key" class="form-label" for="cfg-openai-key">API Key</label>
             <div class="key-row">
               <input id="cfg-openai-key" type="password" class="field" placeholder="sk-..." autocomplete="off">
               <button id="btn-clear-openai-key" type="button" class="ghost-btn sm hidden">清除</button>
@@ -133,11 +135,11 @@
           </div>
           <div class="form-row-2">
             <div class="form-group">
-              <label class="form-label" for="cfg-openai-model">模型</label>
+              <label id="lbl-openai-model" class="form-label" for="cfg-openai-model">模型</label>
               <input id="cfg-openai-model" type="text" class="field" placeholder="gpt-4o-mini">
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-openai-url">Base URL</label>
+              <label id="lbl-openai-url" class="form-label" for="cfg-openai-url">API Base URL</label>
               <input id="cfg-openai-url" type="url" class="field" placeholder="https://api.openai.com/v1">
             </div>
           </div>
@@ -146,11 +148,11 @@
         <div id="provider-ollama" class="provider-box hidden">
           <div class="form-row-2">
             <div class="form-group">
-              <label class="form-label" for="cfg-ollama-model">模型名稱</label>
+              <label id="lbl-ollama-model" class="form-label" for="cfg-ollama-model">模型</label>
               <input id="cfg-ollama-model" type="text" class="field" placeholder="qwen2.5:7b">
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfg-ollama-url">Ollama 位址</label>
+              <label id="lbl-ollama-url" class="form-label" for="cfg-ollama-url">Ollama URL</label>
               <input id="cfg-ollama-url" type="url" class="field" placeholder="http://127.0.0.1:11434">
             </div>
           </div>
@@ -159,13 +161,13 @@
         <div id="fallback-row" class="form-group checkbox-row hidden">
           <label class="checkbox-label">
             <input id="cfg-fallback" type="checkbox" checked>
-            <span>API 失敗時自動退回 Google 免費翻譯</span>
+            <span id="cfg-fallback-label">API 失敗時自動退回 Google 免費翻譯</span>
           </label>
         </div>
 
         <div class="settings-actions">
           <button id="btn-test" type="button" class="ghost-btn">測試連線</button>
-          <button id="btn-clear-cache" type="button" class="ghost-btn">清除快取 (<span id="cache-count">0</span>)</button>
+          <button id="btn-clear-cache" type="button" class="ghost-btn"><span id="lbl-clear-cache">清除快取</span> (<span id="cache-count">0</span>)</button>
           <span class="spacer"></span>
           <button id="btn-save" type="button" class="primary-btn">儲存</button>
         </div>

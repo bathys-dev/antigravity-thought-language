@@ -1,20 +1,29 @@
 (() => {
   const POLL_MS = 500;
   const POLL_HIDDEN_MS = 2500;
-  const PLACEHOLDER_TEXT =
-    '在左側複製「已思考」內容，滑鼠旁會自動彈出懸浮翻譯窗並同步顯示於此；也可點右上角「⚡ 翻譯最新思考」，或直接在下方貼上文字翻譯。';
 
   const $ = (id) => document.getElementById(id);
+
+  const clientLocale =
+    window.sidecar?.locale ||
+    document.documentElement.getAttribute('data-agy-locale') ||
+    navigator.language ||
+    '';
 
   const state = {
     etag: '',
     lastRenderedItemId: '',
     currentTranslation: '',
+    currentItemStatus: 'empty',
     settingsOpen: false,
     clearGeminiKey: false,
     clearOpenaiKey: false,
     pollTimer: null,
     toastTimer: null,
+    ui: null,
+    languages: [],
+    langOptionsKey: '',
+    targetLang: 'auto',
   };
 
   // ---------- Host Theme Sync ----------
@@ -56,7 +65,7 @@
     const res = await f(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, clientLocale }),
     });
     if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
     return res.json();
@@ -70,6 +79,10 @@
       '"': '&quot;',
       "'": '&#39;',
     }[c]));
+
+  function t(key, fallback = '') {
+    return state.ui?.panel?.[key] ?? fallback;
+  }
 
   function showToast(msg) {
     const el = $('toast');
@@ -95,16 +108,117 @@
       .join('');
   }
 
+  function populateLanguageSelects(languages, followLabel, selectedCode) {
+    const list = Array.isArray(languages) ? languages : [];
+    const key = `${followLabel}|${list.map((l) => l.code).join(',')}`;
+    const selects = [$('quick-target-lang'), $('cfg-target-lang')];
+
+    if (state.langOptionsKey !== key) {
+      state.langOptionsKey = key;
+      const html = [
+        `<option value="auto">${esc(followLabel || '🌐 Follow Antigravity')}</option>`,
+        ...list.map((l) => {
+          const label =
+            l.nativeName && l.nativeName !== l.enName
+              ? `${l.nativeName} (${l.enName})`
+              : l.nativeName || l.code;
+          return `<option value="${esc(l.code)}">${esc(label)}</option>`;
+        }),
+      ].join('');
+      for (const sel of selects) {
+        if (sel) sel.innerHTML = html;
+      }
+    }
+
+    const val = selectedCode || 'auto';
+    if ($('quick-target-lang') && document.activeElement !== $('quick-target-lang')) {
+      $('quick-target-lang').value = val;
+    }
+    if ($('cfg-target-lang') && !state.settingsOpen) {
+      $('cfg-target-lang').value = val;
+    }
+  }
+
+  function applyUiLocalization(ui, languages, targetLang, popupEnabled) {
+    if (!ui || !ui.panel) return;
+    state.ui = ui;
+    if (Array.isArray(languages) && languages.length) {
+      state.languages = languages;
+    }
+    const p = ui.panel;
+
+    document.documentElement.lang = ui.uiLocale || 'en';
+    document.title = p.appTitle;
+    $('app-title').textContent = p.appTitle;
+    $('popup-badge').title = p.tipPopupBadge;
+    $('popup-badge-text').textContent = popupEnabled ? p.popupOn : p.popupOff;
+    $('btn-latest').textContent = p.btnLatest;
+    $('btn-latest').title = p.tipLatest;
+    $('btn-settings').title = p.tipSettings;
+    $('btn-settings').setAttribute('aria-label', p.tipSettings);
+
+    $('quick-target-lang').title = p.cfgTargetLangLabel;
+    $('quick-target-lang').setAttribute('aria-label', p.cfgTargetLangLabel);
+    $('btn-copy-out').textContent = p.btnCopyOut;
+    $('btn-copy-out').title = p.btnCopyOut;
+    $('source-title').textContent = p.sourceTitle;
+    $('btn-clear-in').textContent = p.btnClear;
+    $('btn-clear-in').title = p.btnClear;
+    $('input-text').placeholder = p.inputPlaceholder;
+    $('shortcut-hint').textContent = p.shortcutHint;
+    $('btn-translate').textContent = p.btnTranslate;
+
+    $('settings-panel').setAttribute('aria-label', p.settingsTitle);
+    $('settings-title').textContent = p.settingsTitle;
+    $('btn-close-settings').title = p.btnClose;
+    $('btn-close-settings').setAttribute('aria-label', p.btnClose);
+    $('cfg-popup-label').textContent = p.cfgPopupLabel;
+    $('cfg-popup-hint').textContent = p.cfgPopupHint;
+    $('cfg-target-lang-label').textContent = p.cfgTargetLangLabel;
+    $('cfg-provider-label').textContent = p.cfgProviderLabel;
+
+    $('opt-provider-google').textContent = p.providerOptGoogle;
+    $('opt-provider-gemini').textContent = p.providerOptGemini;
+    $('opt-provider-openai').textContent = p.providerOptOpenai;
+    $('opt-provider-ollama').textContent = p.providerOptOllama;
+
+    if ($('lbl-gemini-key') && p.lblGeminiKey) $('lbl-gemini-key').textContent = p.lblGeminiKey;
+    if ($('lbl-gemini-url') && p.lblApiBaseUrl) $('lbl-gemini-url').textContent = p.lblApiBaseUrl;
+    if ($('lbl-openai-key') && p.lblApiKey) $('lbl-openai-key').textContent = p.lblApiKey;
+    if ($('lbl-openai-url') && p.lblApiBaseUrl) $('lbl-openai-url').textContent = p.lblApiBaseUrl;
+    if ($('lbl-ollama-url') && p.lblOllamaUrl) $('lbl-ollama-url').textContent = p.lblOllamaUrl;
+
+    $('lbl-gemini-model').textContent = p.lblModel;
+    $('lbl-openai-model').textContent = p.lblModel;
+    $('lbl-ollama-model').textContent = p.lblModel;
+    $('btn-clear-gemini-key').textContent = p.lblClearKey;
+    $('btn-clear-openai-key').textContent = p.lblClearKey;
+
+    $('cfg-fallback-label').textContent = p.cfgFallbackLabel;
+    $('btn-test').textContent = p.btnTest;
+    $('lbl-clear-cache').textContent = p.btnClearCache;
+    $('btn-save').textContent = p.btnSave;
+
+    $('output-body').dir = ui.targetIsRtl ? 'rtl' : 'ltr';
+    if (state.currentItemStatus === 'empty') {
+      $('output-body').textContent = p.placeholderBody;
+    }
+
+    populateLanguageSelects(state.languages, p.followAgLabel, targetLang);
+  }
+
   function renderState(data) {
     const summary = data.configSummary;
     if (summary) {
-      $('lang-label').textContent =
-        summary.targetLang === 'zh-CN' ? '簡體中文譯文' : '繁體中文譯文';
-      $('provider-pill').textContent = summary.providerLabel || 'Google 免費';
-
-      const badge = $('popup-badge');
-      badge.classList.toggle('off', !summary.popupEnabled);
-      $('popup-badge-text').textContent = summary.popupEnabled ? '彈窗已啟用' : '彈窗已關閉';
+      state.targetLang = summary.targetLang || 'auto';
+      applyUiLocalization(
+        data.ui,
+        data.languages,
+        state.targetLang,
+        summary.popupEnabled !== false,
+      );
+      $('provider-pill').textContent = summary.providerLabel || 'Google';
+      $('popup-badge').classList.toggle('off', !summary.popupEnabled);
     }
 
     if (data.cacheStats) {
@@ -112,12 +226,15 @@
     }
 
     const item = data.item;
-    if (!item || item.status === 'empty') return;
+    if (!item || item.status === 'empty') {
+      state.currentItemStatus = 'empty';
+      return;
+    }
+    state.currentItemStatus = item.status;
 
     const outEl = $('output-body');
     const inEl = $('input-text');
 
-    // Auto-sync input textarea whenever a new job arrives from clipboard or "翻譯最新思考"
     if (item.id !== state.lastRenderedItemId) {
       state.lastRenderedItemId = item.id;
       if (document.activeElement !== inEl || item.source !== 'manual') {
@@ -127,11 +244,11 @@
 
     if (item.status === 'translating') {
       outEl.className = 'output-body is-placeholder';
-      outEl.textContent = '正在翻譯為中文…';
+      outEl.textContent = t('translatingBody', 'Translating…');
       state.currentTranslation = '';
     } else if (item.status === 'error') {
       outEl.className = 'output-body is-error';
-      outEl.textContent = `翻譯失敗：${item.error}`;
+      outEl.textContent = `${t('failedPrefix', 'Error: ')}${item.error}`;
       state.currentTranslation = '';
     } else if (item.status === 'done') {
       outEl.className = 'output-body';
@@ -146,6 +263,7 @@
       const qs = new URLSearchParams();
       const convId = window.sidecar?.conversationId || '';
       if (convId) qs.set('conversationId', convId);
+      if (clientLocale) qs.set('clientLocale', clientLocale);
       if (!force && state.etag) qs.set('etag', state.etag);
 
       const data = await apiGet(`/api/current?${qs.toString()}`, { backgroundPoll: !force });
@@ -165,11 +283,37 @@
     if (!document.hidden) pollCurrent({ force: false });
   });
 
+  // ---------- Quick Target Language Switcher ----------
+  $('quick-target-lang').addEventListener('change', async () => {
+    const newLang = $('quick-target-lang').value || 'auto';
+    state.targetLang = newLang;
+    if ($('cfg-target-lang')) $('cfg-target-lang').value = newLang;
+    try {
+      const res = await apiPost('/api/config', { targetLang: newLang });
+      if (res.ui) {
+        applyUiLocalization(
+          res.ui,
+          res.languages,
+          res.config?.targetLang || newLang,
+          res.config?.popupEnabled !== false,
+        );
+      }
+      state.etag = '';
+      const existingInput = $('input-text').value.trim();
+      if (existingInput) {
+        await apiPost('/api/translate-text', { text: existingInput });
+      }
+      pollCurrent({ force: true });
+    } catch (err) {
+      showToast(`${t('toastSaveFailed', 'Failed: ')}${err.message}`);
+    }
+  });
+
   // ---------- Translator Actions ----------
   async function submitInputTranslation() {
     const text = $('input-text').value.trim();
     if (!text) {
-      showToast('請先貼上或輸入英文內容');
+      showToast(t('toastEmptyInput', 'Please enter text first'));
       $('input-text').focus();
       return;
     }
@@ -178,7 +322,7 @@
       state.etag = '';
       pollCurrent({ force: true });
     } catch (err) {
-      showToast(`翻譯請求失敗：${err.message}`);
+      showToast(`${t('toastReqFailed', 'Error: ')}${err.message}`);
     }
   }
 
@@ -194,21 +338,22 @@
   $('btn-clear-in').addEventListener('click', () => {
     $('input-text').value = '';
     $('output-body').className = 'output-body is-placeholder';
-    $('output-body').textContent = PLACEHOLDER_TEXT;
+    $('output-body').textContent = t('placeholderBody', '');
     state.currentTranslation = '';
+    state.currentItemStatus = 'empty';
     $('input-text').focus();
   });
 
   $('btn-copy-out').addEventListener('click', async () => {
     if (!state.currentTranslation) {
-      showToast('目前尚無可複製的譯文');
+      showToast(t('toastNoTranslation', 'Nothing to copy'));
       return;
     }
     try {
       await navigator.clipboard.writeText(state.currentTranslation);
-      showToast('已複製中文譯文');
+      showToast(t('toastCopied', 'Copied'));
     } catch {
-      showToast('請直接選取譯文複製');
+      showToast(t('toastCopyManual', 'Select text to copy manually'));
     }
   });
 
@@ -217,13 +362,13 @@
     try {
       const res = await apiPost('/api/translate-latest', { conversationId: convId });
       if (!res.ok) {
-        showToast(res.error || '目前沒有可翻譯的思維鏈');
+        showToast(res.error || t('toastNoThought', 'No thought found'));
         return;
       }
       state.etag = '';
       pollCurrent({ force: true });
     } catch {
-      showToast('讀取最新思考失敗');
+      showToast(t('toastLatestFailed', 'Failed to read latest thought'));
     }
   });
 
@@ -236,17 +381,6 @@
     $('fallback-row').classList.toggle('hidden', provider === 'google_free');
   }
 
-  function setLangButtons(lang) {
-    document.querySelectorAll('.seg-btn[data-lang]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.lang === lang);
-    });
-  }
-
-  function getSelectedLang() {
-    const active = document.querySelector('.seg-btn[data-lang].active');
-    return active ? active.dataset.lang : 'zh-TW';
-  }
-
   async function openSettings() {
     state.settingsOpen = true;
     state.clearGeminiKey = false;
@@ -256,31 +390,37 @@
     $('test-result').classList.add('hidden');
 
     try {
-      const data = await apiGet('/api/config');
+      const qs = clientLocale ? `?clientLocale=${encodeURIComponent(clientLocale)}` : '';
+      const data = await apiGet(`/api/config${qs}`);
       const c = data.config;
+      if (data.ui) {
+        applyUiLocalization(data.ui, data.languages, c.targetLang || 'auto', c.popupEnabled !== false);
+      }
       $('cache-count').textContent = String(data.cacheStats?.entries || 0);
       $('cfg-popup').checked = c.popupEnabled !== false;
-      setLangButtons(c.targetLang || 'zh-TW');
+      $('cfg-target-lang').value = c.targetLang || 'auto';
       $('cfg-provider').value = c.provider || 'google_free';
       $('cfg-fallback').checked = c.fallbackToGoogleFree !== false;
 
       $('cfg-gemini-key').value = '';
       $('cfg-gemini-key').placeholder = c.gemini.hasApiKey
-        ? `已儲存：${c.gemini.apiKeyMasked}（留空維持不變）`
-        : '輸入 Gemini API Key';
+        ? `${c.gemini.apiKeyMasked}`
+        : t('keyInputPlaceholder', 'Enter API Key');
       $('btn-clear-gemini-key').classList.toggle('hidden', !c.gemini.hasApiKey);
       $('hint-gemini-key').textContent = c.gemini.hasEnvKey
-        ? '已偵測到環境變數 GEMINI_API_KEY。'
+        ? t('envKeyDetected', 'GEMINI_API_KEY detected.')
         : '';
       $('cfg-gemini-model').value = c.gemini.model || 'gemini-2.5-flash-lite';
       $('cfg-gemini-url').value = c.gemini.baseUrl || 'https://generativelanguage.googleapis.com';
 
       $('cfg-openai-key').value = '';
       $('cfg-openai-key').placeholder = c.openai.hasApiKey
-        ? `已儲存：${c.openai.apiKeyMasked}（留空維持不變）`
-        : 'sk-...';
+        ? `${c.openai.apiKeyMasked}`
+        : t('keyInputPlaceholder', 'sk-...');
       $('btn-clear-openai-key').classList.toggle('hidden', !c.openai.hasApiKey);
-      $('hint-openai-key').textContent = '';
+      $('hint-openai-key').textContent = c.openai.hasEnvKey
+        ? t('envOpenaiKeyDetected', 'OPENAI_API_KEY detected.')
+        : '';
       $('cfg-openai-model').value = c.openai.model || 'gpt-4o-mini';
       $('cfg-openai-url').value = c.openai.baseUrl || 'https://api.openai.com/v1';
 
@@ -289,7 +429,7 @@
 
       syncProviderBoxes();
     } catch {
-      showToast('讀取設定失敗');
+      showToast(t('toastReadCfgFailed', 'Failed to read settings'));
     }
   }
 
@@ -302,7 +442,7 @@
   function collectDraftConfig() {
     return {
       popupEnabled: $('cfg-popup').checked,
-      targetLang: getSelectedLang(),
+      targetLang: $('cfg-target-lang').value || 'auto',
       provider: $('cfg-provider').value,
       fallbackToGoogleFree: $('cfg-fallback').checked,
       gemini: {
@@ -331,68 +471,93 @@
   $('btn-close-settings').addEventListener('click', closeSettings);
   $('cfg-provider').addEventListener('change', syncProviderBoxes);
 
-  document.querySelectorAll('.seg-btn[data-lang]').forEach((btn) => {
-    btn.addEventListener('click', () => setLangButtons(btn.dataset.lang));
-  });
-
   $('btn-clear-gemini-key').addEventListener('click', () => {
     state.clearGeminiKey = true;
     $('cfg-gemini-key').value = '';
-    $('cfg-gemini-key').placeholder = '儲存後將清除已存金鑰';
+    $('cfg-gemini-key').placeholder = t('keyInputPlaceholder', 'Enter API Key');
     $('btn-clear-gemini-key').classList.add('hidden');
+    showToast(t('toastKeyClearedSave', 'Will clear on Save'));
   });
 
   $('btn-clear-openai-key').addEventListener('click', () => {
     state.clearOpenaiKey = true;
     $('cfg-openai-key').value = '';
-    $('cfg-openai-key').placeholder = '儲存後將清除已存金鑰';
+    $('cfg-openai-key').placeholder = 'sk-...';
     $('btn-clear-openai-key').classList.add('hidden');
+    showToast(t('toastKeyClearedSave', 'Will clear on Save'));
   });
 
   $('btn-save').addEventListener('click', async () => {
     try {
-      await apiPost('/api/config', collectDraftConfig());
+      const draft = collectDraftConfig();
+      const res = await apiPost('/api/config', draft);
+      if (res.ui) {
+        applyUiLocalization(
+          res.ui,
+          res.languages,
+          res.config?.targetLang || draft.targetLang,
+          res.config?.popupEnabled !== false,
+        );
+      }
       state.etag = '';
-      showToast('設定已儲存');
       closeSettings();
+      showToast(t('toastSaved', 'Saved'));
+      const existingInput = $('input-text').value.trim();
+      if (existingInput) {
+        await apiPost('/api/translate-text', { text: existingInput });
+      }
       pollCurrent({ force: true });
-    } catch {
-      showToast('儲存失敗');
+    } catch (err) {
+      showToast(`${t('toastSaveFailed', 'Save failed: ')}${err.message}`);
     }
   });
 
   $('btn-clear-cache').addEventListener('click', async () => {
-    await apiPost('/api/clear-cache', {});
-    $('cache-count').textContent = '0';
-    showToast('快取已清除');
+    try {
+      await apiPost('/api/clear-cache', {});
+      $('cache-count').textContent = '0';
+      showToast(t('toastCacheCleared', 'Cache cleared'));
+    } catch {
+      showToast(t('toastClearFailed', 'Failed to clear cache'));
+    }
   });
 
   $('btn-test').addEventListener('click', async () => {
     const box = $('test-result');
     box.className = 'test-result';
-    box.textContent = '正在測試連線…';
+    box.textContent = t('testRunning', 'Testing…');
     box.classList.remove('hidden');
+
     try {
-      const { testId } = await apiPost('/api/test', { config: collectDraftConfig() });
-      for (let i = 0; i < 45; i += 1) {
-        await new Promise((r) => setTimeout(r, 300));
+      const start = await apiPost('/api/test', { config: collectDraftConfig() });
+      const testId = start.testId;
+      const deadline = Date.now() + 18_000;
+
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 350));
         const st = await apiGet(`/api/test-status?testId=${encodeURIComponent(testId)}`);
         if (st.status === 'ok') {
+          const badges = state.ui?.panel?.providerBadges || {};
+          const pName = badges[st.provider] || st.provider;
+          const fbSuffix = st.fallbackFrom ? state.ui?.panel?.providerFallbackSuffix || '' : '';
           box.className = 'test-result ok';
-          box.innerHTML = `<strong>連線正常</strong> (${st.latencyMs} ms)<br><div style="margin-top:5px">${esc(st.translated)}</div>`;
+          box.textContent = `[${pName}${fbSuffix} · ${st.latencyMs} ms] ${st.translated}`;
           return;
         }
         if (st.status === 'error') {
-          box.className = 'test-result error';
-          box.textContent = `失敗：${st.error}`;
+          box.className = 'test-result err';
+          box.textContent = `${t('testFailed', 'Test failed: ')}${st.error}`;
           return;
         }
       }
+      box.className = 'test-result err';
+      box.textContent = `${t('testFailed', 'Test failed: ')}Timeout`;
     } catch (err) {
-      box.className = 'test-result error';
-      box.textContent = `失敗：${err.message}`;
+      box.className = 'test-result err';
+      box.textContent = `${t('testFailed', 'Test failed: ')}${err.message}`;
     }
   });
 
+  // Boot
   pollCurrent({ force: true });
 })();

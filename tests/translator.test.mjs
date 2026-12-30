@@ -29,12 +29,12 @@ test('config save/load preserves masked secrets and supports clearApiKey', () =>
   try {
     const initial = loadConfig(dir);
     assert.equal(initial.provider, DEFAULT_CONFIG.provider);
-    assert.equal(initial.targetLang, 'zh-TW');
+    assert.equal(initial.targetLang, 'auto');
 
     saveConfig(
       {
         provider: 'gemini',
-        targetLang: 'zh-CN',
+        targetLang: 'ja',
         gemini: { apiKey: 'AIzaSyTestSecretKey1234567890', model: 'gemini-2.5-flash' },
       },
       dir,
@@ -42,7 +42,7 @@ test('config save/load preserves masked secrets and supports clearApiKey', () =>
 
     const loaded = loadConfig(dir);
     assert.equal(loaded.provider, 'gemini');
-    assert.equal(loaded.targetLang, 'zh-TW');
+    assert.equal(loaded.targetLang, 'ja');
     assert.equal(loaded.gemini.apiKey, 'AIzaSyTestSecretKey1234567890');
 
     const pub = getPublicConfig(loaded);
@@ -137,20 +137,41 @@ test('translateThought uses cache, supports passthrough, and falls back to googl
       },
     };
 
-    // 1. Primary google_free + cache hit
-    const r1 = await translateThought('Checking files', cfg, { cache, providerImpls });
+    // 1. Primary google_free + cache hit (auto resolves to uiLocale zh-TW)
+    const r1 = await translateThought('Checking files', cfg, {
+      cache,
+      providerImpls,
+      uiLocale: 'zh-TW',
+    });
     assert.equal(r1.translated, '[譯] Checking files');
     assert.equal(r1.cached, false);
     assert.equal(calls, 1);
 
-    const r2 = await translateThought('Checking files', cfg, { cache, providerImpls });
+    const r2 = await translateThought('Checking files', cfg, {
+      cache,
+      providerImpls,
+      uiLocale: 'zh-TW',
+    });
     assert.equal(r2.translated, '[譯] Checking files');
     assert.equal(r2.cached, true);
     assert.equal(calls, 1);
 
-    // 2. Chinese passthrough
-    const rZh = await translateThought('已完成設定檔檢查與驗證。', cfg, { cache, providerImpls });
+    // 2. Chinese passthrough when resolved target language is zh-TW
+    const rZh = await translateThought('已完成設定檔檢查與驗證。', cfg, {
+      cache,
+      providerImpls,
+      uiLocale: 'zh-TW',
+    });
     assert.equal(rZh.provider, 'passthrough');
+    assert.equal(calls, 1);
+
+    // 2b. English passthrough when Antigravity UI is 'en' and targetLang is 'auto'
+    const rEn = await translateThought('Checking files and verifying configuration.', cfg, {
+      cache,
+      providerImpls,
+      uiLocale: 'en',
+    });
+    assert.equal(rEn.provider, 'passthrough');
     assert.equal(calls, 1);
 
     // 3. Gemini failure -> fallback to google_free
@@ -158,6 +179,7 @@ test('translateThought uses cache, supports passthrough, and falls back to googl
     const rFb = await translateThought('Inspecting sidecar manifest', geminiCfg, {
       cache,
       providerImpls,
+      uiLocale: 'zh-TW',
     });
     assert.equal(rFb.provider, 'google_free');
     assert.equal(rFb.fallbackFrom, 'gemini');
@@ -187,9 +209,28 @@ test('validateTranslationQuality rejects untranslated and half-translated output
       '針對格式錯誤的 JSON 負載與未預期的空字串驗證輸入解析器。加入明確的邊界檢查可確保工作執行緒平穩恢復，而不會丟棄佇列中的後續請求。';
     assert.equal(validateTranslationQuality(sampleOrigB, sampleFullTranslatedB).ok, true);
 
+    // Multi-language quality validation: accepts Spanish, Japanese, Korean, Russian; rejects half-translated output in any language
+    const sampleEsGood =
+      'Validando el analizador de entrada frente a cargas JSON mal formadas y cadenas vacías inesperadas. Agregar comprobaciones explícitas garantiza que el hilo trabajador se recupere sin perder solicitudes posteriores.';
+    assert.equal(validateTranslationQuality(sampleOrigB, sampleEsGood, 'es').ok, true);
+    assert.equal(validateTranslationQuality(sampleOrigA, sampleUntranslatedA, 'es').ok, false);
+    assert.equal(validateTranslationQuality(sampleOrigB, sampleUntranslatedA, 'es').ok, false);
+
+    const sampleEsHalf =
+      'Validando el analizador de entrada frente a cargas mal formadas. Adding explicit boundary checks ensures the worker thread recovers gracefully without dropping subsequent requests in the queue.';
+    assert.equal(validateTranslationQuality(sampleOrigB, sampleEsHalf, 'es').ok, false);
+
+    const sampleJaGood =
+      '不正な形式の JSON ペイロードと予期しない空の文字列に対して入力パーサーを検証しています。明示的な境界チェックを追加することで、ワーカースレッドが後続のリクエストを落とさずに回復できるようになります。';
+    assert.equal(validateTranslationQuality(sampleOrigB, sampleJaGood, 'ja').ok, true);
+
+    const sampleKoGood =
+      '잘못된 형식의 JSON 페이로드와 예기치 않은 빈 문자열에 대해 입력 파서를 검증합니다. 명시적인 경계 검사를 추가하면 작업자 스레드가 후속 요청을 누락하지 않고 원활하게 복구됩니다.';
+    assert.equal(validateTranslationQuality(sampleOrigB, sampleKoGood, 'ko').ok, true);
+
     // When google_free returns half-translated output, translateThought must reject it (never send to 3rd party, never cache)
     const cache = new TranslationCache(dir);
-    const cfg = loadConfig(dir);
+    const cfg = { ...loadConfig(dir), targetLang: 'zh-TW' };
     await assert.rejects(
       () =>
         translateThought(sampleOrigB, cfg, {

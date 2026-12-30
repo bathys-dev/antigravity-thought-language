@@ -39,17 +39,24 @@ test('Minimal v2 Sidecar translates zero background items, matches transcript cl
     'utf-8',
   );
 
+    const appStoragePath = join(root, 'app_storage.json');
+  writeFileSync(appStoragePath, JSON.stringify({ 'agy.i18n.locale': 'zh-TW' }), 'utf-8');
+
   const calls = [];
   const { server, url, service } = await startStandaloneServer({
     port: 0,
     dataDir,
+    appStoragePath,
     disablePopupHost: true,
     findAppDataDirs: () => [appDataDir],
     providerImpls: {
-      google_free: async (text) => {
-        calls.push(text);
+      google_free: async (text, cfg) => {
+        calls.push({ text, tl: cfg.targetLang });
         await sleep(20);
-        return `【繁體中文譯文】${text.slice(0, 12)}`;
+        if (cfg.targetLang === 'es') {
+          return `Traducción completa al español verificada para el bloque de pensamiento número uno.`;
+        }
+        return `【繁體中文譯文】這是用來驗證本機對話紀錄隱私比對的第一段完整思維鏈翻譯結果。`;
       },
     },
   });
@@ -87,8 +94,23 @@ test('Minimal v2 Sidecar translates zero background items, matches transcript cl
     }
     assert.ok(doneItem);
     assert.equal(doneItem.source, 'clipboard');
-    assert.match(doneItem.translation, /^【繁體中文譯文】First though/);
+    assert.match(doneItem.translation, /^【繁體中文譯文】/);
     assert.equal(calls.length, 1);
+    assert.equal(calls[0].tl, 'zh-TW');
+
+    // 4b. User sets translation targetLang = 'es' (Spanish) while Antigravity UI stays 'zh-TW'!
+    const cfgUpdate = await (
+      await fetch(`${url}api/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetLang: 'es' }),
+      })
+    ).json();
+    assert.equal(cfgUpdate.ok, true);
+    assert.equal(cfgUpdate.ui.uiLocale, 'zh-TW');
+    assert.equal(cfgUpdate.ui.resolvedTargetLang, 'es');
+    assert.equal(cfgUpdate.ui.panel.appTitle, '思維鏈翻譯'); // UI stays in Antigravity's zh-TW!
+    assert.equal(cfgUpdate.ui.overlay.headerTitle, '已思考（Español）'); // Overlay header reflects zh-TW UI + Español target without dropdown arrow!
 
     // 5. Direct manual input in embedded Google Translate box
     const directRes = await (

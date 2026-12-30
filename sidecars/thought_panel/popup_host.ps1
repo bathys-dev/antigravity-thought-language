@@ -324,16 +324,24 @@ namespace Win32 {
         }
 
         private static bool IsAntigravityWindow(IntPtr hWnd, uint pid) {
-            var sb = new StringBuilder(260);
-            GetWindowText(hWnd, sb, sb.Capacity);
-            string title = sb.ToString();
+            string procName = "";
+            try {
+                using (Process p = Process.GetProcessById((int)pid)) {
+                    procName = p.ProcessName ?? "";
+                }
+            } catch {}
 
-            if (title.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0) {
-                return true;
-            }
-
-            using (Process p = Process.GetProcessById((int)pid)) {
-                string procName = p.ProcessName ?? "";
+            if (procName.Length > 0) {
+                // Never match standalone web browsers even if viewing an "Antigravity" web page title
+                if (procName.Equals("chrome", StringComparison.OrdinalIgnoreCase) ||
+                    procName.Equals("msedge", StringComparison.OrdinalIgnoreCase) ||
+                    procName.Equals("firefox", StringComparison.OrdinalIgnoreCase) ||
+                    procName.Equals("brave", StringComparison.OrdinalIgnoreCase) ||
+                    procName.Equals("opera", StringComparison.OrdinalIgnoreCase) ||
+                    procName.Equals("vivaldi", StringComparison.OrdinalIgnoreCase) ||
+                    procName.Equals("iexplore", StringComparison.OrdinalIgnoreCase)) {
+                    return false;
+                }
                 if (procName.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0) {
                     return true;
                 }
@@ -341,6 +349,13 @@ namespace Win32 {
                     procName.Equals("Code - Insiders", StringComparison.OrdinalIgnoreCase)) {
                     return true;
                 }
+            }
+
+            var sb = new StringBuilder(260);
+            GetWindowText(hWnd, sb, sb.Capacity);
+            string title = sb.ToString();
+            if (title.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0) {
+                return true;
             }
             return false;
         }
@@ -1655,24 +1670,39 @@ $xaml = @'
         <RowDefinition Height="*"/>
       </Grid.RowDefinitions>
 
-      <!-- Native-style "已思考 ▾" Header Row -->
-      <Border Name="HeaderBar" Grid.Row="0" Background="Transparent" Padding="2,1,2,5" Cursor="Hand">
+      <!-- Native-style "已思考（語言）" Header Row (no misleading dropdown arrow on left; clickable Globe language picker on right) -->
+      <Border Name="HeaderBar" Grid.Row="0" Background="Transparent" Padding="2,1,2,5">
         <DockPanel LastChildFill="False">
-          <StackPanel Name="CollapseToggle" Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
-            <TextBlock Name="HeaderTitle" Text="已思考（繁體中文） ▾" Foreground="#7E8492" FontSize="14.5" FontFamily="Microsoft JhengHei UI, Microsoft YaHei UI, Segoe UI"/>
-            <TextBlock Name="StatusSubText" Text="" Foreground="#666D7A" FontSize="12" Margin="8,1,0,0" VerticalAlignment="Center" FontFamily="Microsoft JhengHei UI, Microsoft YaHei UI, Segoe UI"/>
+          <StackPanel Name="TitleGroup" Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
+            <TextBlock Name="HeaderTitle" Text="已思考（繁體中文）" Foreground="#7E8492" FontSize="14.5" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+            <TextBlock Name="StatusSubText" Text="" Foreground="#666D7A" FontSize="12" Margin="8,1,0,0" VerticalAlignment="Center" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
           </StackPanel>
 
           <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
-            <Button Name="BtnFontDown" Content="A-" ToolTip="縮小字體 (Ctrl+滾輪)" Padding="5,1" Margin="0,0,1,0" FontSize="11.5" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Microsoft YaHei UI, Segoe UI"/>
-            <Button Name="BtnFontUp" Content="A+" ToolTip="放大字體 (Ctrl+滾輪)" Padding="5,1" Margin="0,0,4,0" FontSize="11.5" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Microsoft YaHei UI, Segoe UI"/>
-            <Button Name="BtnOrig" Content="原文" Padding="6,1" Margin="0,0,2,0" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Microsoft YaHei UI, Segoe UI"/>
-            <Button Name="BtnCopy" Content="複製" Padding="6,1" Margin="0,0,2,0" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Microsoft YaHei UI, Segoe UI"/>
-            <Button Name="BtnPin" Content="釘選" ToolTip="釘選固定於畫面（不隨外層對話捲動）" Padding="6,1" Margin="0,0,2,0" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Microsoft YaHei UI, Segoe UI"/>
-            <Button Name="BtnClose" Content="✕" Padding="5,1" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
+            <Button Name="BtnFontDown" Content="A-" ToolTip="縮小字體 (Ctrl+滾輪)" Padding="5,1" Margin="0,0,1,0" FontSize="11.5" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+            <Button Name="BtnFontUp" Content="A+" ToolTip="放大字體 (Ctrl+滾輪)" Padding="5,1" Margin="0,0,4,0" FontSize="11.5" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+            <Button Name="BtnOrig" Content="原文" ToolTip="顯示／隱藏原文對照" Padding="6,1" Margin="0,0,2,0" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+            <Button Name="BtnCopy" Content="複製" ToolTip="複製譯文" Padding="6,1" Margin="0,0,2,0" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+            <Button Name="BtnPin" Content="釘選" ToolTip="釘選固定於畫面（不隨外層對話捲動）" Padding="6,1" Margin="0,0,2,0" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+            <Button Name="BtnLang" ToolTip="選擇翻譯語言" Padding="5,2" Margin="0,0,2,0" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand">
+              <Canvas Width="14" Height="14" VerticalAlignment="Center" HorizontalAlignment="Center">
+                <Ellipse Canvas.Left="1" Canvas.Top="1" Width="12" Height="12" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3"/>
+                <Ellipse Canvas.Left="4.1" Canvas.Top="1" Width="5.8" Height="12" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.15"/>
+                <Line X1="1.3" Y1="7" X2="12.7" Y2="7" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.15"/>
+              </Canvas>
+            </Button>
+            <Button Name="BtnClose" Content="✕" ToolTip="關閉 (Esc)" Padding="5,1" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
           </StackPanel>
         </DockPanel>
       </Border>
+
+      <Popup Name="LangPopup" PlacementTarget="{Binding ElementName=BtnLang}" Placement="Bottom" HorizontalOffset="-184" VerticalOffset="4" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+        <Border Name="LangPopupBorder" Width="218" MaxHeight="268" Background="#1F232B" BorderBrush="#3B414E" BorderThickness="1" CornerRadius="7" Padding="4">
+          <ScrollViewer Name="LangScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Name="LangItemsPanel"/>
+          </ScrollViewer>
+        </Border>
+      </Popup>
 
       <!-- Clearly indented Thought Body with left vertical guide bar & softer muted grey tone -->
       <Border Name="IndentGuide" Grid.Row="1" Margin="10,0,0,2" BorderBrush="#3B414E" BorderThickness="2,0,0,0">
@@ -1683,7 +1713,7 @@ $xaml = @'
                        FontSize="15.5"
                        LineHeight="26.5"
                        LineStackingStrategy="BlockLineHeight"
-                       FontFamily="Microsoft JhengHei UI, Microsoft YaHei UI, Segoe UI"
+                       FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"
                        TextWrapping="Wrap"/>
             <Border Name="OrigBorder" Visibility="Collapsed" Margin="0,10,0,2" Padding="9,7" Background="#20242C" CornerRadius="5" BorderBrush="#333946" BorderThickness="1">
               <TextBox Name="OriginalBox"
@@ -1692,7 +1722,7 @@ $xaml = @'
                        Background="Transparent"
                        Foreground="#7D8492"
                        FontSize="13"
-                       FontFamily="Consolas, Microsoft JhengHei UI, Microsoft YaHei UI, Segoe UI"
+                       FontFamily="Consolas, Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Segoe UI"
                        TextWrapping="Wrap"
                        AcceptsReturn="True"/>
             </Border>
@@ -1720,7 +1750,7 @@ if (-not $script:isHeadless) {
 
 $script:rootBorder      = $script:window.FindName('RootBorder')
 $script:headerBar       = $script:window.FindName('HeaderBar')
-$script:collapseToggle  = $script:window.FindName('CollapseToggle')
+$script:titleGroup      = $script:window.FindName('TitleGroup')
 $script:headerTitle     = $script:window.FindName('HeaderTitle')
 $script:statusSubText   = $script:window.FindName('StatusSubText')
 $script:indentGuide     = $script:window.FindName('IndentGuide')
@@ -1733,13 +1763,34 @@ $script:btnFontUp       = $script:window.FindName('BtnFontUp')
 $script:btnOrig         = $script:window.FindName('BtnOrig')
 $script:btnCopy         = $script:window.FindName('BtnCopy')
 $script:btnPin          = $script:window.FindName('BtnPin')
+$script:btnLang         = $script:window.FindName('BtnLang')
 $script:btnClose        = $script:window.FindName('BtnClose')
+$script:langPopup       = $script:window.FindName('LangPopup')
+$script:langPopupBorder = $script:window.FindName('LangPopupBorder')
+$script:langScroller    = $script:window.FindName('LangScroller')
+$script:langItemsPanel  = $script:window.FindName('LangItemsPanel')
 
 $script:brushConv = [System.Windows.Media.BrushConverter]::new()
+$script:uiFontFamily = [System.Windows.Media.FontFamily]::new('Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI')
 $script:isPinned = $false
 $script:showOrig = $false
 $script:isDarkTheme = $true
 $script:fontSize = 15.5
+$script:lblTranslating = '翻譯中…'
+$script:lblCopy = '複製'
+$script:lblCopied = '已複製'
+$script:lblPin = '釘選'
+$script:lblPinned = '已釘選'
+$script:lblFollowAg = '🌐 跟隨 Antigravity'
+$script:currentTargetLang = 'auto'
+$script:languageCatalog = @(
+    [pscustomobject]@{ code = 'zh-TW'; nativeName = '繁體中文'; enName = 'Traditional Chinese' },
+    [pscustomobject]@{ code = 'zh-CN'; nativeName = '简体中文'; enName = 'Simplified Chinese' },
+    [pscustomobject]@{ code = 'en';    nativeName = 'English';  enName = 'English' },
+    [pscustomobject]@{ code = 'ja';    nativeName = '日本語';   enName = 'Japanese' },
+    [pscustomobject]@{ code = 'ko';    nativeName = '한국어';   enName = 'Korean' }
+)
+$script:langPopupClosedAtMs = 0
 $script:uiPrefPath = Join-Path (Join-Path $env:LOCALAPPDATA 'antigravity-thought-language') 'popup_ui.json'
 
 function script:Brush-Of([string]$hex) {
@@ -1805,6 +1856,8 @@ function script:Apply-ChameleonColors([int]$r, [int]$g, [int]$b) {
         $script:origBorder.Background = script:Brush-Of ('#{0:X2}{1:X2}{2:X2}' -f [Math]::Max(0, $r - 7), [Math]::Max(0, $g - 7), [Math]::Max(0, $b - 7))
         $script:origBorder.BorderBrush = script:Brush-Of $guideHex
         $script:originalBox.Foreground = script:Brush-Of '#7D8492'
+        $script:langPopupBorder.Background = script:Brush-Of ('#{0:X2}{1:X2}{2:X2}' -f [Math]::Max(0, $r - 9), [Math]::Max(0, $g - 9), [Math]::Max(0, $b - 9))
+        $script:langPopupBorder.BorderBrush = script:Brush-Of $guideHex
     } else {
         $br = [Math]::Max(0, $r - 24)
         $bg2 = [Math]::Max(0, $g - 24)
@@ -1819,6 +1872,8 @@ function script:Apply-ChameleonColors([int]$r, [int]$g, [int]$b) {
         $script:origBorder.Background = script:Brush-Of ('#{0:X2}{1:X2}{2:X2}' -f [Math]::Max(0, $r - 8), [Math]::Max(0, $g - 8), [Math]::Max(0, $b - 8))
         $script:origBorder.BorderBrush = script:Brush-Of $guideHex
         $script:originalBox.Foreground = script:Brush-Of '#6E7682'
+        $script:langPopupBorder.Background = script:Brush-Of '#FFFFFF'
+        $script:langPopupBorder.BorderBrush = script:Brush-Of $guideHex
     }
 }
 
@@ -1829,6 +1884,9 @@ function script:Emit-Json($obj) {
 }
 
 function script:Dismiss-Overlay {
+    if ($null -ne $script:langPopup -and $script:langPopup.IsOpen) {
+        $script:langPopup.IsOpen = $false
+    }
     $script:isTracking = $false
     $script:isOffscreen = $false
     $script:lostFrames = 0
@@ -1845,12 +1903,12 @@ function script:Dismiss-Overlay {
 function script:Set-Pinned([bool]$pin) {
     $script:isPinned = $pin
     if ($script:isPinned) {
-        $script:btnPin.Content = '已釘選'
+        $script:btnPin.Content = $script:lblPinned
         $script:btnPin.Foreground = script:Brush-Of '#7AB4FF'
         $script:rootBorder.BorderBrush = $script:indentGuide.BorderBrush
         $script:rootBorder.Clip = $null
     } else {
-        $script:btnPin.Content = '釘選'
+        $script:btnPin.Content = $script:lblPin
         $script:btnPin.Foreground = script:Brush-Of '#666D7A'
         $script:rootBorder.BorderBrush = [System.Windows.Media.Brushes]::Transparent
         if ([Win32.NativeClipPopup]::HasActiveTracker()) {
@@ -1860,6 +1918,135 @@ function script:Set-Pinned([bool]$pin) {
                 $script:timer.Interval = [TimeSpan]::FromMilliseconds(15)
             }
         }
+    }
+}
+
+function script:Apply-UiStrings($ui, $targetLang = $null, $languages = $null) {
+    if ($null -ne $targetLang -and ([string]$targetLang).Length -gt 0) {
+        $script:currentTargetLang = [string]$targetLang
+    }
+    if ($null -ne $languages -and @($languages).Count -gt 0) {
+        $script:languageCatalog = @($languages)
+    }
+    if ($null -eq $ui) { return }
+    if ($ui.headerTitle)      { $script:headerTitle.Text    = [string]$ui.headerTitle }
+    if ($ui.followAgLabel)    { $script:lblFollowAg         = [string]$ui.followAgLabel }
+    if ($ui.translatingShort) { $script:lblTranslating      = [string]$ui.translatingShort }
+    if ($ui.btnOrig)          { $script:btnOrig.Content     = [string]$ui.btnOrig }
+    if ($ui.btnCopy)          { $script:lblCopy             = [string]$ui.btnCopy }
+    if ($ui.btnCopied)        { $script:lblCopied           = [string]$ui.btnCopied }
+    if ($ui.btnPin)           { $script:lblPin              = [string]$ui.btnPin }
+    if ($ui.btnPinned)        { $script:lblPinned           = [string]$ui.btnPinned }
+    if ($ui.tipFontDown)      { $script:btnFontDown.ToolTip = [string]$ui.tipFontDown }
+    if ($ui.tipFontUp)        { $script:btnFontUp.ToolTip   = [string]$ui.tipFontUp }
+    if ($ui.tipOrig)          { $script:btnOrig.ToolTip     = [string]$ui.tipOrig }
+    if ($ui.tipCopy)          { $script:btnCopy.ToolTip     = [string]$ui.tipCopy }
+    if ($ui.tipPin)           { $script:btnPin.ToolTip      = [string]$ui.tipPin }
+    if ($ui.tipLang)          { $script:btnLang.ToolTip     = [string]$ui.tipLang }
+    if ($ui.tipClose)         { $script:btnClose.ToolTip    = [string]$ui.tipClose }
+    $script:btnPin.Content = if ($script:isPinned) { $script:lblPinned } else { $script:lblPin }
+    $script:translatedBlock.FlowDirection = if ([bool]$ui.rtl) {
+        [System.Windows.FlowDirection]::RightToLeft
+    } else {
+        [System.Windows.FlowDirection]::LeftToRight
+    }
+}
+
+function script:Select-TargetLanguage([string]$langCode) {
+    if (-not $langCode) { return }
+    $script:currentTargetLang = $langCode
+    if ($null -ne $script:langPopup -and $script:langPopup.IsOpen) {
+        $script:langPopup.IsOpen = $false
+    }
+    script:Emit-Json @{ type = 'set_target_lang'; targetLang = $langCode }
+}
+
+function script:New-LangMenuRow([string]$code, [string]$label, [bool]$isSelected) {
+    $fgNormal   = if ($script:isDarkTheme) { '#C3C9D4' } else { '#2B313B' }
+    $fgSelected = if ($script:isDarkTheme) { '#7AB4FF' } else { '#0B6BCB' }
+    $bgSelected = if ($script:isDarkTheme) { '#2B3342' } else { '#EBF3FE' }
+    $bgHover    = if ($script:isDarkTheme) { '#29303C' } else { '#F2F4F8' }
+
+    $btn = [System.Windows.Controls.Button]::new()
+    $btn.Tag = $code
+    $btn.Cursor = [System.Windows.Input.Cursors]::Hand
+    $btn.BorderThickness = [System.Windows.Thickness]::new(0)
+    $btn.HorizontalContentAlignment = [System.Windows.HorizontalAlignment]::Stretch
+    $btn.Padding = [System.Windows.Thickness]::new(8, 5, 8, 5)
+    $btn.Margin  = [System.Windows.Thickness]::new(0, 1, 0, 1)
+    $btn.FontFamily = $script:uiFontFamily
+    $btn.FontSize = 12.5
+    $btn.Background = if ($isSelected) { script:Brush-Of $bgSelected } else { [System.Windows.Media.Brushes]::Transparent }
+    $btn.Foreground = script:Brush-Of $(if ($isSelected) { $fgSelected } else { $fgNormal })
+
+    $row = [System.Windows.Controls.DockPanel]::new()
+    $row.LastChildFill = $true
+
+    $chk = [System.Windows.Controls.TextBlock]::new()
+    $chk.Text = if ($isSelected) { '✓' } else { '' }
+    $chk.Width = 16
+    $chk.FontWeight = [System.Windows.FontWeights]::Bold
+    $chk.Foreground = script:Brush-Of $fgSelected
+    [System.Windows.Controls.DockPanel]::SetDock($chk, [System.Windows.Controls.Dock]::Left)
+    [void]$row.Children.Add($chk)
+
+    $txt = [System.Windows.Controls.TextBlock]::new()
+    $txt.Text = $label
+    $txt.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
+    [void]$row.Children.Add($txt)
+
+    $btn.Content = $row
+
+    $hoverBrush = script:Brush-Of $bgHover
+    $restBrush  = if ($isSelected) { script:Brush-Of $bgSelected } else { [System.Windows.Media.Brushes]::Transparent }
+
+    $btn.Add_MouseEnter({
+        param($sender, $ev)
+        $sender.Background = $hoverBrush
+    }.GetNewClosure())
+
+    $btn.Add_MouseLeave({
+        param($sender, $ev)
+        $sender.Background = $restBrush
+    }.GetNewClosure())
+
+    $btn.Add_Click({
+        param($sender, $ev)
+        script:Select-TargetLanguage ([string]$sender.Tag)
+    })
+
+    return $btn
+}
+
+function script:Rebuild-LanguageMenu {
+    $script:langItemsPanel.Children.Clear()
+    $activeCode = if ($script:currentTargetLang) { [string]$script:currentTargetLang } else { 'auto' }
+    $isAuto = ($activeCode -ieq 'auto')
+
+    $autoBtn = script:New-LangMenuRow 'auto' $script:lblFollowAg $isAuto
+    [void]$script:langItemsPanel.Children.Add($autoBtn)
+
+    $sep = [System.Windows.Controls.Border]::new()
+    $sep.Height = 1
+    $sep.Margin = [System.Windows.Thickness]::new(6, 4, 6, 4)
+    $sep.Background = $script:indentGuide.BorderBrush
+    [void]$script:langItemsPanel.Children.Add($sep)
+
+    $selectedRow = if ($isAuto) { $autoBtn } else { $null }
+    foreach ($item in $script:languageCatalog) {
+        $c = [string]$item.code
+        if (-not $c) { continue }
+        $native = [string]$item.nativeName
+        $en = [string]$item.enName
+        $disp = if ($native -and $en -and ($native -ne $en)) { "$native ($en)" } elseif ($native) { $native } else { $c }
+        $sel = ($c -ieq $activeCode)
+        $b = script:New-LangMenuRow $c $disp $sel
+        if ($sel) { $selectedRow = $b }
+        [void]$script:langItemsPanel.Children.Add($b)
+    }
+
+    if ($null -ne $selectedRow -and (-not $script:isHeadless)) {
+        try { $selectedRow.BringIntoView() } catch {}
     }
 }
 
@@ -1944,6 +2131,12 @@ function script:Cover-ThoughtBox {
 
 function script:Step-ScrollTracking([long]$nowMs) {
     if ($script:isHeadless -or (-not $script:isTracking) -or $script:isPinned) {
+        return
+    }
+    if ($null -ne $script:langPopup -and $script:langPopup.IsOpen) {
+        if ([Win32.NativeClipPopup]::WasEscapePressed()) {
+            $script:langPopup.IsOpen = $false
+        }
         return
     }
 
@@ -2074,13 +2267,17 @@ function script:Step-ScrollTracking([long]$nowMs) {
     }
 }
 
-$script:collapseToggle.Add_MouseLeftButtonUp({
-    script:Dismiss-Overlay
-})
-
 $script:headerBar.Add_MouseLeftButtonDown({
     param($s, $e)
-    if ($e.OriginalSource -eq $script:headerBar -and $e.ButtonState -eq [System.Windows.Input.MouseButtonState]::Pressed) {
+    $src = $e.OriginalSource
+    $inButton = $false
+    $walk = $src -as [System.Windows.DependencyObject]
+    while ($null -ne $walk) {
+        if ($walk -is [System.Windows.Controls.Button]) { $inButton = $true; break }
+        $walk = [System.Windows.Media.VisualTreeHelper]::GetParent($walk)
+    }
+    if ((-not $inButton) -and $e.ButtonState -eq [System.Windows.Input.MouseButtonState]::Pressed) {
+        if ($script:langPopup.IsOpen) { $script:langPopup.IsOpen = $false }
         $startL = $script:window.Left
         $startT = $script:window.Top
         try { $script:window.DragMove() } catch {}
@@ -2093,8 +2290,20 @@ $script:headerBar.Add_MouseLeftButtonDown({
 $script:btnFontDown.Add_Click({ script:Set-BodyFontSize ($script:fontSize - 1.0) })
 $script:btnFontUp.Add_Click({ script:Set-BodyFontSize ($script:fontSize + 1.0) })
 
+$script:langScroller.Add_PreviewMouseWheel({
+    param($s, $e)
+    if ($script:langScroller.ScrollableHeight -gt 0.5) {
+        $nextOff = [Math]::Max(0.0, [Math]::Min($script:langScroller.ScrollableHeight, $script:langScroller.VerticalOffset - ($e.Delta * 0.45)))
+        $script:langScroller.ScrollToVerticalOffset($nextOff)
+    }
+    $e.Handled = $true
+})
+
 $script:window.Add_PreviewMouseWheel({
     param($s, $e)
+    if ($script:langPopup.IsOpen) {
+        return
+    }
     if (([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Control) -ne 0) {
         if ($e.Delta -gt 0) { script:Set-BodyFontSize ($script:fontSize + 1.0) }
         elseif ($e.Delta -lt 0) { script:Set-BodyFontSize ($script:fontSize - 1.0) }
@@ -2117,6 +2326,26 @@ $script:btnPin.Add_Click({
     script:Set-Pinned (-not $script:isPinned)
 })
 
+$script:btnLang.Add_Click({
+    $nowClickMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if ($script:langPopup.IsOpen) {
+        $script:langPopup.IsOpen = $false
+        return
+    }
+    if (($nowClickMs - $script:langPopupClosedAtMs) -lt 200) {
+        return
+    }
+    script:Rebuild-LanguageMenu
+    try { [void]$script:window.Activate() } catch {}
+    $script:btnLang.Foreground = script:Brush-Of '#7AB4FF'
+    $script:langPopup.IsOpen = $true
+})
+
+$script:langPopup.Add_Closed({
+    $script:langPopupClosedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $script:btnLang.Foreground = script:Brush-Of '#666D7A'
+})
+
 $script:btnOrig.Add_Click({
     $script:showOrig = -not $script:showOrig
     if ($script:showOrig -and $script:originalBox.Text.Length -gt 0) {
@@ -2134,12 +2363,15 @@ $script:btnCopy.Add_Click({
         try {
             [System.Windows.Forms.Clipboard]::SetText($script:translatedBlock.Text)
             $script:lastSeq = [Win32.NativeClipPopup]::GetClipboardSequenceNumber()
-            $script:btnCopy.Content = '已複製'
+            $script:btnCopy.Content = $script:lblCopied
         } catch {}
     }
 })
 
 $script:window.Add_Deactivated({
+    if ($script:langPopup.IsOpen) {
+        return
+    }
     if ((-not $script:isPinned) -and (-not $script:isTracking)) {
         script:Dismiss-Overlay
     }
@@ -2148,6 +2380,11 @@ $script:window.Add_Deactivated({
 $script:window.Add_PreviewKeyDown({
     param($s, $e)
     if ($e.Key -eq [System.Windows.Input.Key]::Escape) {
+        if ($script:langPopup.IsOpen) {
+            $script:langPopup.IsOpen = $false
+            $e.Handled = $true
+            return
+        }
         script:Dismiss-Overlay
         $e.Handled = $true
     }
@@ -2164,6 +2401,23 @@ function script:Handle-Command($msg) {
         script:Emit-Json @{ type = 'selftest_result'; ok = ($resStr -eq 'OK'); detail = $resStr }
         return
     }
+    if ($cmd -eq 'selftest_ui') {
+        script:Rebuild-LanguageMenu
+        $hasArrow = $script:headerTitle.Text.Contains('▾')
+        $itemCount = $script:langItemsPanel.Children.Count
+        if ($null -ne $msg.selectLang) {
+            script:Select-TargetLanguage ([string]$msg.selectLang)
+        }
+        script:Emit-Json @{
+            type = 'selftest_ui_result'
+            ok = ((-not $hasArrow) -and ($null -ne $script:btnLang) -and ($itemCount -ge 6))
+            headerTitle = $script:headerTitle.Text
+            tipLang = [string]$script:btnLang.ToolTip
+            tipClose = [string]$script:btnClose.ToolTip
+            menuItems = $itemCount
+        }
+        return
+    }
     if ($cmd -eq 'quit') {
         script:Dismiss-Overlay
         $script:app.Shutdown()
@@ -2173,10 +2427,18 @@ function script:Handle-Command($msg) {
         script:Dismiss-Overlay
         return
     }
+    if ($cmd -eq 'set_ui') {
+        script:Apply-UiStrings $msg.ui $msg.targetLang $msg.languages
+        $script:btnCopy.Content = $script:lblCopy
+        return
+    }
     if ($cmd -eq 'show' -or $cmd -eq 'update') {
-        $script:btnCopy.Content = '複製'
+        if ($null -ne $msg.ui -or $null -ne $msg.targetLang -or $null -ne $msg.languages) {
+            script:Apply-UiStrings $msg.ui $msg.targetLang $msg.languages
+        }
+        $script:btnCopy.Content = $script:lblCopy
         if ($cmd -eq 'show') {
-            $script:statusSubText.Text = '翻譯中…'
+            $script:statusSubText.Text = $script:lblTranslating
         } else {
             $script:statusSubText.Text = ''
         }
@@ -2191,6 +2453,11 @@ function script:Handle-Command($msg) {
         }
         if ($script:isHeadless) {
             script:Emit-Json @{ type = 'rendered'; cmd = $cmd; text = $script:translatedBlock.Text }
+            return
+        }
+        $alreadyShowing = ($script:window.Visibility -eq [System.Windows.Visibility]::Visible)
+        if ($cmd -eq 'show' -and [bool]$msg.reusePosition -and $alreadyShowing) {
+            $script:bodyScroller.ScrollToTop()
             return
         }
         if ($cmd -eq 'show') {

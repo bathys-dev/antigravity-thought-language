@@ -3,7 +3,7 @@
   "args": ["main.mjs"],
   "restart_policy": "always",
   "display_name": "思維鏈翻譯",
-  "description": "複製思維鏈即自動彈出繁體中文懸浮翻譯窗（僅比對本機 transcript.jsonl 保護隱私），並提供極簡內嵌翻譯面板。",
+  "description": "選取並複製思維鏈即原地覆蓋顯示多語言譯文（介面自動跟隨 Antigravity 語言、支援 45+ 種翻譯目標語言，且僅比對本機 transcript.jsonl 保護隱私），並提供極簡內嵌翻譯面板。",
   "has_web_ui": true,
   "ui_config": {
     "display_name": "思維鏈翻譯",

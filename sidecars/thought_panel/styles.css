@@ -209,6 +209,29 @@ button {
   color: var(--tt-fg-2);
 }
 
+.lang-select-pill {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tt-fg);
+  background: var(--tt-fill);
+  border: 1px solid var(--tt-border);
+  border-radius: 7px;
+  padding: 3px 8px;
+  max-width: 225px;
+  cursor: pointer;
+  outline: none;
+}
+
+.lang-select-pill:hover,
+.lang-select-pill:focus {
+  border-color: color-mix(in srgb, var(--tt-primary) 55%, var(--tt-border));
+}
+
+.lang-select-pill option {
+  background: var(--tt-card);
+  color: var(--tt-fg);
+}
+
 .provider-pill {
   font-size: 11px;
   padding: 1px 7px;

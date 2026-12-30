@@ -13,6 +13,13 @@ import {
   saveConfig,
 } from '../../lib/config.mjs';
 import {
+  buildResolvedUiBundle,
+  detectAntigravityLocale,
+  normalizeLocaleCode,
+  resolveTargetLang,
+  SUPPORTED_LANGUAGES,
+} from '../../lib/languages.mjs';
+import {
   findAppDataDirs,
   isValidConversationId,
   listRecentConversations,
@@ -29,7 +36,7 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const POPUP_SCRIPT_PATH = join(__dirname, 'popup_host.ps1');
 const TEST_SAMPLE_EN =
-  'Evaluating the embedded translator and floating popup window so copied thought summaries open cleanly in Traditional Chinese with zero background clutter.';
+  'Evaluating the embedded translator and in-place native overlay so copied thought summaries open cleanly in your chosen language with zero background clutter.';
 
 const PROVIDER_DISPLAY = {
   google_free: 'Google 免費',
@@ -82,6 +89,24 @@ export function createThoughtPanelService(options = {}) {
   let config = loadConfig(dataDir);
   let revision = 1;
   let activeConvHint = '';
+  let clientLocaleHint = typeof options.clientLocale === 'string' ? options.clientLocale : '';
+
+  function computeLocaleContext(cfg = config, overrideClientLocale = '') {
+    if (typeof overrideClientLocale === 'string' && overrideClientLocale.trim()) {
+      const norm = normalizeLocaleCode(overrideClientLocale);
+      if (norm && norm !== clientLocaleHint) {
+        clientLocaleHint = norm;
+      }
+    }
+    const uiLocale = detectAntigravityLocale({
+      clientLocale: clientLocaleHint,
+      appStoragePath: options.appStoragePath || '',
+      systemLocaleOverride: options.systemLocaleOverride || '',
+    });
+    const resolvedTargetLang = resolveTargetLang(cfg.targetLang, uiLocale);
+    const uiBundle = buildResolvedUiBundle(uiLocale, resolvedTargetLang);
+    return { uiLocale, resolvedTargetLang, uiBundle };
+  }
 
   // Single active translation view state (shared between popup and embedded panel)
   let currentItem = {
@@ -187,8 +212,28 @@ export function createThoughtPanelService(options = {}) {
           if (line) {
             try {
               const msg = JSON.parse(line);
-              if (msg?.type === 'clipboard' && typeof msg.text === 'string') {
+              if (msg?.type === 'ready') {
+                const { uiBundle } = computeLocaleContext(config);
+                sendPopupCommand({
+                  cmd: 'set_ui',
+                  ui: uiBundle.overlay,
+                  targetLang: config.targetLang,
+                  languages: SUPPORTED_LANGUAGES,
+                });
+              } else if (msg?.type === 'clipboard' && typeof msg.text === 'string') {
                 handleClipboardCopy(msg.text);
+              } else if (
+                msg?.type === 'set_target_lang' &&
+                typeof msg.targetLang === 'string'
+              ) {
+                updateConfig({ targetLang: msg.targetLang });
+                if (currentItem.original) {
+                  startTranslationJob(currentItem.original, {
+                    source: currentItem.source || 'clipboard',
+                    showPopup: true,
+                    reuseOverlayPosition: true,
+                  });
+                }
               }
             } catch {
               // ignore non-JSON line
@@ -207,11 +252,26 @@ export function createThoughtPanelService(options = {}) {
     }
   }
 
-  function startTranslationJob(text, { source = 'manual', showPopup = false } = {}) {
+  function startTranslationJob(
+    text,
+    { source = 'manual', showPopup = false, reuseOverlayPosition = false } = {},
+  ) {
     const clean = String(text ?? '').trim();
-    if (!clean) return { ok: false, error: '空白內容' };
+    if (!clean) return { ok: false, error: 'Empty input' };
 
     const cfg = refreshConfigFromDisk();
+    const { uiLocale, resolvedTargetLang, uiBundle } = computeLocaleContext(cfg);
+
+    // Deduplicate identical in-flight requests (e.g. rapid double Ctrl+C or dual clipboard format sequence bump)
+    if (
+      currentItem.status === 'translating' &&
+      currentItem.original === clean &&
+      currentItem.targetLang === resolvedTargetLang &&
+      currentItem.provider === cfg.provider
+    ) {
+      return { ok: true, id: currentItem.id, deduplicated: true };
+    }
+
     currentJobSeq += 1;
     const jobSeq = currentJobSeq;
 
@@ -221,6 +281,7 @@ export function createThoughtPanelService(options = {}) {
       source,
       original: clean,
       translation: '',
+      targetLang: resolvedTargetLang,
       provider: cfg.provider,
       fallbackFrom: '',
       warning: '',
@@ -232,8 +293,12 @@ export function createThoughtPanelService(options = {}) {
     if (showPopup && cfg.popupEnabled) {
       sendPopupCommand({
         cmd: 'show',
-        provider: '翻譯中…',
-        text: '正在翻譯為繁體中文…',
+        reusePosition: Boolean(reuseOverlayPosition),
+        ui: uiBundle.overlay,
+        targetLang: cfg.targetLang,
+        languages: SUPPORTED_LANGUAGES,
+        provider: uiBundle.overlay.translatingShort,
+        text: uiBundle.overlay.translatingBody,
         original: clean,
       });
     }
@@ -243,16 +308,20 @@ export function createThoughtPanelService(options = {}) {
       force: false,
       timeoutMs: 15_000,
       providerImpls,
+      uiLocale,
+      resolvedTargetLang,
     })
       .then((res) => {
         if (jobSeq !== currentJobSeq) return;
-        const pLabel = PROVIDER_DISPLAY[res.provider] || res.provider;
+        const badges = uiBundle.panel.providerBadges;
+        const pLabel = badges[res.provider] || PROVIDER_DISPLAY[res.provider] || res.provider;
         currentItem = {
           id: `${jobSeq}`,
           status: 'done',
           source,
           original: clean,
           translation: res.translated,
+          targetLang: resolvedTargetLang,
           provider: res.provider,
           fallbackFrom: res.fallbackFrom || '',
           warning: res.warning || '',
@@ -264,7 +333,12 @@ export function createThoughtPanelService(options = {}) {
         if (showPopup && cfg.popupEnabled) {
           sendPopupCommand({
             cmd: 'update',
-            provider: res.fallbackFrom ? `${pLabel} · 降級` : pLabel,
+            ui: uiBundle.overlay,
+            targetLang: cfg.targetLang,
+            languages: SUPPORTED_LANGUAGES,
+            provider: res.fallbackFrom
+              ? `${pLabel}${uiBundle.panel.providerFallbackSuffix}`
+              : pLabel,
             text: res.translated,
             original: clean,
           });
@@ -279,6 +353,7 @@ export function createThoughtPanelService(options = {}) {
           source,
           original: clean,
           translation: '',
+          targetLang: resolvedTargetLang,
           provider: cfg.provider,
           fallbackFrom: '',
           warning: '',
@@ -290,8 +365,11 @@ export function createThoughtPanelService(options = {}) {
         if (showPopup && cfg.popupEnabled) {
           sendPopupCommand({
             cmd: 'update',
-            provider: '翻譯失敗',
-            text: `翻譯失敗：${msg}`,
+            ui: uiBundle.overlay,
+            targetLang: cfg.targetLang,
+            languages: SUPPORTED_LANGUAGES,
+            provider: uiBundle.overlay.failedPrefix,
+            text: `${uiBundle.overlay.failedPrefix}${msg}`,
             original: clean,
           });
         }
@@ -325,7 +403,10 @@ export function createThoughtPanelService(options = {}) {
 
   function translateTextDirect(body = {}) {
     const text = typeof body.text === 'string' ? body.text.trim() : '';
-    if (!text) return { ok: false, error: '請輸入要翻譯的內容' };
+    if (!text) {
+      const { uiBundle } = computeLocaleContext(config, body?.clientLocale || '');
+      return { ok: false, error: uiBundle.panel.toastEmptyInput };
+    }
     return startTranslationJob(text.slice(0, 20_000), {
       source: 'manual',
       showPopup: Boolean(body.showPopup),
@@ -333,6 +414,7 @@ export function createThoughtPanelService(options = {}) {
   }
 
   function translateLatestThought(body = {}, fallbackConvId = '') {
+    const { uiBundle } = computeLocaleContext(config, body?.clientLocale || '');
     const dirs = getAppDataDirs();
     let convId =
       (typeof body.conversationId === 'string' && body.conversationId.trim()) ||
@@ -345,17 +427,17 @@ export function createThoughtPanelService(options = {}) {
       if (recent.length > 0) convId = recent[0].id;
     }
     if (!convId || !isValidConversationId(convId)) {
-      return { ok: false, error: '目前找不到有思維鏈紀錄的對話' };
+      return { ok: false, error: uiBundle.panel.toastNoThought };
     }
 
     activeConvHint = convId;
     const resolved = resolveTranscriptPath(convId, dirs);
     if (!resolved) {
-      return { ok: false, error: '找不到此對話的 transcript.jsonl' };
+      return { ok: false, error: uiBundle.panel.toastNoThought };
     }
     const thoughts = readRecentThoughtsFast(resolved.transcriptPath, resolved.fullTranscriptPath);
     if (!thoughts.length) {
-      return { ok: false, error: '此對話目前還沒有思維鏈摘要' };
+      return { ok: false, error: uiBundle.panel.toastNoThought };
     }
 
     const latest = thoughts[thoughts.length - 1];
@@ -375,6 +457,11 @@ export function createThoughtPanelService(options = {}) {
       activeConvHint = conv;
     }
 
+    const { uiLocale, resolvedTargetLang, uiBundle } = computeLocaleContext(
+      cfg,
+      typeof query.clientLocale === 'string' ? query.clientLocale : '',
+    );
+
     const cooldownSec =
       cfg.provider === 'google_free' ? Math.ceil(getGoogleCooldownRemainingMs() / 1000) : 0;
 
@@ -387,6 +474,8 @@ export function createThoughtPanelService(options = {}) {
           cfg.provider,
           activeModelForConfig(cfg),
           cfg.targetLang,
+          uiLocale,
+          resolvedTargetLang,
           cfg.popupEnabled,
           Math.ceil(cooldownSec / 10),
         ].join('|'),
@@ -398,37 +487,60 @@ export function createThoughtPanelService(options = {}) {
       return { unchanged: true, etag, cooldownSec };
     }
 
+    const badges = uiBundle.panel.providerBadges;
     return {
       item: currentItem,
       cooldownSec,
       configSummary: {
         provider: cfg.provider,
-        providerLabel: PROVIDER_DISPLAY[cfg.provider] || cfg.provider,
+        providerLabel: badges[cfg.provider] || PROVIDER_DISPLAY[cfg.provider] || cfg.provider,
         model: activeModelForConfig(cfg),
         targetLang: cfg.targetLang,
+        resolvedTargetLang,
+        uiLocale,
         popupEnabled: cfg.popupEnabled,
       },
+      ui: uiBundle,
+      languages: SUPPORTED_LANGUAGES,
       cacheStats: cache.stats(),
       etag,
     };
   }
 
-  function getConfigPayload() {
+  function getConfigPayload(query = {}) {
     const cfg = refreshConfigFromDisk();
+    const { uiBundle } = computeLocaleContext(
+      cfg,
+      typeof query.clientLocale === 'string' ? query.clientLocale : '',
+    );
     return {
       config: getPublicConfig(cfg),
+      ui: uiBundle,
+      languages: SUPPORTED_LANGUAGES,
       cacheStats: cache.stats(),
       dataDir,
     };
   }
 
   function updateConfig(patch = {}) {
+    if (typeof patch.clientLocale === 'string') {
+      computeLocaleContext(config, patch.clientLocale);
+    }
     config = saveConfig(patch, dataDir);
     syncPopupDaemon();
+    const { uiBundle } = computeLocaleContext(config);
+    sendPopupCommand({
+      cmd: 'set_ui',
+      ui: uiBundle.overlay,
+      targetLang: config.targetLang,
+      languages: SUPPORTED_LANGUAGES,
+    });
     bumpRevision();
     return {
       ok: true,
       config: getPublicConfig(config),
+      ui: uiBundle,
+      languages: SUPPORTED_LANGUAGES,
       cacheStats: cache.stats(),
     };
   }
@@ -483,11 +595,14 @@ export function createThoughtPanelService(options = {}) {
     testRuns.set(testId, { status: 'pending', startedAt });
     if (testRuns.size > 30) testRuns.delete(testRuns.keys().next().value);
 
+    const { uiLocale, resolvedTargetLang } = computeLocaleContext(testCfg);
     translateThought(sample, testCfg, {
       cache: null,
       force: true,
       timeoutMs: 15_000,
       providerImpls,
+      uiLocale,
+      resolvedTargetLang,
     })
       .then((res) => {
         testRuns.set(testId, {
@@ -585,16 +700,37 @@ export function startStandaloneServer(options = {}) {
       return sendJson(service.getCurrentState(query));
     }
     if (method === 'GET' && pathname === '/api/config') {
-      return sendJson(service.getConfigPayload());
+      return sendJson(service.getConfigPayload(query));
     }
     if (method === 'GET' && pathname === '/api/test-status') {
       return sendJson(service.getTestStatus(query));
     }
 
     if (method === 'POST') {
+      const origin = req.headers.origin || '';
+      if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)) {
+        return sendJson({ ok: false, error: 'Forbidden cross-origin request' }, 403);
+      }
+      const ctype = String(req.headers['content-type'] || '').toLowerCase();
+      if (ctype && !ctype.includes('application/json')) {
+        return sendJson({ ok: false, error: 'Expected application/json' }, 415);
+      }
       const chunks = [];
-      req.on('data', (c) => chunks.push(c));
+      let totalBytes = 0;
+      let aborted = false;
+      req.on('data', (c) => {
+        if (aborted) return;
+        totalBytes += c.length;
+        if (totalBytes > 1024 * 1024) {
+          aborted = true;
+          sendJson({ ok: false, error: 'Payload too large' }, 413);
+          req.destroy();
+          return;
+        }
+        chunks.push(c);
+      });
       req.on('end', () => {
+        if (aborted) return;
         let body = {};
         try {
           const raw = Buffer.concat(chunks).toString('utf-8');
@@ -667,7 +803,7 @@ async function boot() {
       const hit = service.handleClipboardCopy(data?.text || '');
       return { ok: Boolean(hit), match: hit };
     }, 'POST');
-    app.api('/api/config', () => service.getConfigPayload(), 'GET');
+    app.api('/api/config', (data) => service.getConfigPayload(data || {}), 'GET');
     app.api('/api/config', (data) => service.updateConfig(data || {}), 'POST');
     app.api('/api/clear-cache', () => service.clearCache(), 'POST');
     app.api('/api/test', (data) => service.startTestTranslation(data || {}), 'POST');
