@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="14" x2="112" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+  </defs>
+  <!-- 10% safe margin baked in -->
+  <rect x="13" y="13" width="102" height="86" rx="24" fill="url(#bg)"/>
+  <!-- Thought bubble tail dots -->
+  <circle cx="36" cy="108" r="7" fill="#3B55E6"/>
+  <circle cx="24" cy="117" r="4" fill="#4F46E5"/>
+  <!-- High-contrast translation glyph: 文 -> A -->
+  <g stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <!-- 文 -->
+    <path d="M46 31v7"/>
+    <path d="M29 39h34"/>
+    <path d="M36 39c2 14 9 24 22 31"/>
+    <path d="M56 39c-3 14-10 24-23 31"/>
+    <!-- Subtle bridge spark -->
+    <path d="M68 55h7" stroke-opacity="0.75" stroke-width="4.5"/>
+    <!-- A -->
+    <path d="M77 77l12-30 12 30"/>
+    <path d="M81 67h16"/>
+  </g>
+</svg>

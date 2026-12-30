@@ -1,0 +1,14 @@
+{
+  "name": "antigravity-thought-language",
+  "displayName": "思維鏈翻譯",
+  "description": "Antigravity 思維鏈語言翻譯插件（Windows 原生變色龍原地覆蓋）：選取一小段英文「已思考」按 Ctrl+C，即先於本機比對 transcript.jsonl 並原地無縫覆蓋翻譯，支援框內獨立捲動、框外 60fps 跟隨頁面移動與跨螢幕混合 DPI。",
+  "version": "0.1.0",
+  "author": "bathys-dev",
+  "repository": "https://github.com/bathys-dev/antigravity-thought-language",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "幫我打開思維鏈翻譯面板",
+    "思維鏈原地覆蓋翻譯怎麼使用？",
+    "如何把思維鏈翻譯切換成 Gemini API 或本地 Ollama？"
+  ]
+}
