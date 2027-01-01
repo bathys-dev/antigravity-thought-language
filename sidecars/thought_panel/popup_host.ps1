@@ -55,6 +55,7 @@ namespace Win32 {
         public double DpiScaleX;
         public double DpiScaleY;
         public bool Found;
+        public bool LooksLikeThoughtBlock;
         public IntPtr TargetHwnd;
         public bool TargetIsTopmost;
     }
@@ -174,13 +175,24 @@ namespace Win32 {
         private static int _vTopRel = 0;
         private static int _vBotRel = 0;
         private static int _lastLocalBoxTop = 0;
+        private static int _lastDy = 0;
         private static bool _hasLastPos = false;
+        private static bool _lastFrameMatched = false;
         private static int _prevCapH = 0;
         private static int _prevOccTop = -99999;
         private static int _prevOccBot = -99999;
 
-        private static AnchorPatch _anchorAbove = null;
-        private static AnchorPatch _anchorBelow = null;
+        private static bool _hasSubTop = false;
+        private static bool _hasSubBot = false;
+        private static int _subTopLocal = 0;
+        private static int _subBotLocal = 0;
+
+        private static AnchorPatch _anchorAboveMicro = null;
+        private static AnchorPatch _anchorBelowMicro = null;
+        private static AnchorPatch _anchorAboveNear = null;
+        private static AnchorPatch _anchorAboveFar = null;
+        private static AnchorPatch _anchorBelowNear = null;
+        private static AnchorPatch _anchorBelowFar = null;
         private static AnchorPatch _anchorSelf = null;
 
         private static Bitmap _trackBmp = null;
@@ -280,11 +292,30 @@ namespace Win32 {
             _trackerActive = false;
             _targetHwnd = IntPtr.Zero;
             _targetPid = 0;
-            _anchorAbove = null;
-            _anchorBelow = null;
+            _anchorAboveMicro = null;
+            _anchorBelowMicro = null;
+            _anchorAboveNear = null;
+            _anchorAboveFar = null;
+            _anchorBelowNear = null;
+            _anchorBelowFar = null;
             _anchorSelf = null;
             _hasLastPos = false;
+            _lastFrameMatched = false;
+            _lastDy = 0;
             _prevCapH = 0;
+            _hasSubTop = false;
+            _hasSubBot = false;
+            _subTopLocal = 0;
+            _subBotLocal = 0;
+        }
+
+        private static void EvictAnchorSlot(int slot) {
+            if (slot == 0) _anchorAboveMicro = null;
+            else if (slot == 1) _anchorBelowMicro = null;
+            else if (slot == 2) _anchorAboveNear = null;
+            else if (slot == 3) _anchorBelowNear = null;
+            else if (slot == 4) _anchorAboveFar = null;
+            else if (slot == 5) _anchorBelowFar = null;
         }
 
         /// <summary>
@@ -408,12 +439,17 @@ namespace Win32 {
                 int capH = capBot - capTop;
                 if (capW < 240 || capH < 100) return res;
 
+                int composerLimitY = hasFgWindow
+                    ? (wr.Bottom - (int)(115 * s))
+                    : (bounds.Bottom - (int)(90 * s));
+                bool inComposerZone = (pt.Y >= composerLimitY);
+
                 using (Bitmap bmp = new Bitmap(capW, capH, PixelFormat.Format24bppRgb)) {
                     using (Graphics g = Graphics.FromImage(bmp)) {
                         g.CopyFromScreen(capLeft, capTop, 0, 0, new Size(capW, capH), CopyPixelOperation.SourceCopy);
                     }
 
-                    AnalyzeCapturedBitmap(bmp, capLeft, capTop, pt.X, pt.Y, s, res);
+                    AnalyzeCapturedBitmap(bmp, capLeft, capTop, pt.X, pt.Y, s, inComposerZone, res);
                 }
 
                 // 5. Initialize 60fps scroll-following reference anchors before our overlay is displayed
@@ -428,21 +464,23 @@ namespace Win32 {
             var res = new ThoughtBoxResult {
                 BgR = 40, BgG = 44, BgB = 53,
                 DpiScaleX = scale, DpiScaleY = scale,
-                Found = false
+                Found = false,
+                LooksLikeThoughtBlock = false
             };
             using (Bitmap src = new Bitmap(imagePath)) {
                 using (Bitmap bmp24 = new Bitmap(src.Width, src.Height, PixelFormat.Format24bppRgb)) {
                     using (Graphics g = Graphics.FromImage(bmp24)) {
                         g.DrawImage(src, 0, 0, src.Width, src.Height);
                     }
-                    AnalyzeCapturedBitmap(bmp24, 0, 0, clickX, clickY, scale, res);
+                    bool inComposerZone = (src.Height >= (int)(360 * scale)) && (clickY >= src.Height - (int)(95 * scale));
+                    AnalyzeCapturedBitmap(bmp24, 0, 0, clickX, clickY, scale, inComposerZone, res);
                 }
             }
             return res;
         }
 
         private static void AnalyzeCapturedBitmap(
-            Bitmap bmp, int capLeft, int capTop, int ptX, int ptY, double s, ThoughtBoxResult res
+            Bitmap bmp, int capLeft, int capTop, int ptX, int ptY, double s, bool inComposerZone, ThoughtBoxResult res
         ) {
             int capW = bmp.Width;
             int capH = bmp.Height;
@@ -665,6 +703,9 @@ namespace Win32 {
                 int bot = bands[bodyIdx].Y1;
                 int prevRejectedY1 = -1;
                 int nextRejectedY0 = capH;
+                bool foundThoughtHeader = false;
+                bool prevOutdented = false;
+                bool nextOutdented = false;
 
                 // Walk UPWARD through indented thought lines, then capture at most ONE "已思考 X 秒 ▾" header and stop!
                 for (int i = bodyIdx - 1; i >= 0; i--) {
@@ -672,6 +713,9 @@ namespace Win32 {
                     int vGap = top - gb.Y1;
                     if (vGap > maxHeaderVGap) {
                         prevRejectedY1 = gb.Y1;
+                        if (vGap <= (int)(84 * s) && gb.MinX < (bodyMinX - outdentTol)) {
+                            prevOutdented = true;
+                        }
                         break;
                     }
 
@@ -688,10 +732,19 @@ namespace Win32 {
                     if (leftShift >= outdentTol && leftShift <= (int)Math.Round(26.0 * s) &&
                         bandW <= (int)(250 * s) && bandH <= (int)(25 * s) && gb.MaxContrast <= mutedHeaderContrast) {
                         top = gb.Y0;
-                        if (i > 0) prevRejectedY1 = bands[i - 1].Y1;
+                        foundThoughtHeader = true;
+                        if (i > 0) {
+                            prevRejectedY1 = bands[i - 1].Y1;
+                            if ((top - bands[i - 1].Y1) <= (int)(84 * s) && bands[i - 1].MinX < (bodyMinX - outdentTol)) {
+                                prevOutdented = true;
+                            }
+                        }
                         break;
                     }
 
+                    if (gb.MinX < (bodyMinX - outdentTol)) {
+                        prevOutdented = true;
+                    }
                     prevRejectedY1 = gb.Y1;
                     break;
                 }
@@ -702,11 +755,17 @@ namespace Win32 {
                     int vGap = gb.Y0 - bot;
                     if (vGap > maxBodyVGap || (gb.Y1 - top) > maxTotalH) {
                         nextRejectedY0 = gb.Y0;
+                        if (vGap <= (int)(84 * s) && gb.MinX < (bodyMinX - outdentTol)) {
+                            nextOutdented = true;
+                        }
                         break;
                     }
 
                     // Normal reply prose / tool step / next header always outdents left by 12..48 DIP (or has bright prose contrast)
                     if (gb.MinX < (bodyMinX - outdentTol) || gb.MinX > (bodyMinX + (int)(56 * s)) || gb.MaxContrast >= brightReplyContrast) {
+                        if (gb.MinX < (bodyMinX - outdentTol)) {
+                            nextOutdented = true;
+                        }
                         nextRejectedY0 = gb.Y0;
                         break;
                     }
@@ -776,11 +835,57 @@ namespace Win32 {
 
                 if (padBotBox <= padTopBox + (int)(40 * s)) return;
 
+                // Check for subtle ~2px left vertical guide bar between [bodyMinX - 26*s .. bodyMinX - 5*s]
+                bool foundLeftGuideBar = false;
+                int guideX0 = Math.Max(wallLeftLimit, bodyMinX - (int)Math.Round(26.0 * s));
+                int guideX1 = bodyMinX - (int)Math.Round(5.0 * s);
+                int guideY0 = bands[bodyIdx].Y0;
+                int guideY1 = bot;
+                if (guideX1 >= guideX0 && guideY1 > guideY0 + (int)(6 * s)) {
+                    int totalGuideRows = 0;
+                    for (int y = guideY0; y <= guideY1; y += pxStep) {
+                        totalGuideRows++;
+                    }
+                    int minGuideHits = Math.Max(3, (totalGuideRows * 65) / 100);
+                    int gapCheckX = bodyMinX - Math.Max(2, (int)Math.Round(3.0 * s));
+                    int gapBgRows = 0;
+                    if (gapCheckX >= wallLeftLimit && gapCheckX < capW) {
+                        for (int y = guideY0; y <= guideY1; y += pxStep) {
+                            int gIdx = y * stride + gapCheckX * 3;
+                            int gDiff = Math.Abs(buf[gIdx + 2] - bgR) + Math.Abs(buf[gIdx + 1] - bgG) + Math.Abs(buf[gIdx] - bgB);
+                            if (gDiff < 12) gapBgRows++;
+                        }
+                    }
+                    bool gapIsCleanBg = (totalGuideRows > 0) && ((gapBgRows * 100) >= (totalGuideRows * 55));
+                    if (gapIsCleanBg) {
+                        int maxGuideDiff = isDarkBg ? 68 : 76;
+                        for (int gx = guideX0; gx <= guideX1; gx++) {
+                            int gHits = 0;
+                            for (int y = guideY0; y <= guideY1; y += pxStep) {
+                                int idx = y * stride + gx * 3;
+                                int diff = Math.Abs(buf[idx + 2] - bgR) + Math.Abs(buf[idx + 1] - bgG) + Math.Abs(buf[idx] - bgB);
+                                if (diff >= 8 && diff <= maxGuideDiff) {
+                                    gHits++;
+                                }
+                            }
+                            if (gHits >= minGuideHits) {
+                                foundLeftGuideBar = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 res.Left = capLeft + fullLeft;
                 res.Top = capTop + padTopBox;
                 res.Width = fullRight - fullLeft;
                 res.Height = padBotBox - padTopBox;
                 res.Found = true;
+
+                bool mutedThoughtInk = (bands[bodyIdx].MaxContrast <= (mutedHeaderContrast + 14)) &&
+                                       (bands[bodyIdx].MaxContrast < brightReplyContrast);
+                bool hasStructuralCue = foundThoughtHeader || foundLeftGuideBar || prevOutdented || nextOutdented;
+                res.LooksLikeThoughtBlock = (!inComposerZone) && mutedThoughtInk && hasStructuralCue;
             } finally {
                 bmp.UnlockBits(bd);
             }
@@ -870,22 +975,51 @@ namespace Win32 {
                     _vBotRel = Math.Min(fgH - 8, (boxTop + boxHeight) - fgWr.Top);
                 }
 
+                int microPatchH = Math.Max(16, (int)(26 * s));
+                int midPatchH = Math.Max(24, (int)(44 * s));
                 int patchH = Math.Max(28, (int)(56 * s));
-                int maxReach = (int)(360 * s);
                 int minVLocal = Math.Max(0, _vTopRel - _stripTopOffset);
                 int maxVLocal = Math.Min(capH, _vBotRel - _stripTopOffset);
 
-                _anchorAbove = ExtractBestAnchor(
+                _anchorAboveMicro = ExtractBestAnchor(
                     _lumPrev, _cols, capH, _bgLum,
-                    Math.Max(minVLocal, localBoxTop - maxReach),
-                    localBoxTop - (int)(4 * s),
+                    Math.Max(minVLocal, localBoxTop - (int)(52 * s)),
+                    localBoxTop - (int)(3 * s),
+                    microPatchH, true, localBoxTop
+                );
+
+                _anchorBelowMicro = ExtractBestAnchor(
+                    _lumPrev, _cols, capH, _bgLum,
+                    localBoxBot + (int)(3 * s),
+                    Math.Min(maxVLocal, localBoxBot + (int)(52 * s)),
+                    microPatchH, false, localBoxTop
+                );
+
+                _anchorAboveNear = ExtractBestAnchor(
+                    _lumPrev, _cols, capH, _bgLum,
+                    Math.Max(minVLocal, localBoxTop - (int)(190 * s)),
+                    localBoxTop - (int)(42 * s),
+                    midPatchH, true, localBoxTop
+                );
+
+                _anchorAboveFar = ExtractBestAnchor(
+                    _lumPrev, _cols, capH, _bgLum,
+                    Math.Max(minVLocal, localBoxTop - (int)(440 * s)),
+                    localBoxTop - (int)(180 * s),
                     patchH, true, localBoxTop
                 );
 
-                _anchorBelow = ExtractBestAnchor(
+                _anchorBelowNear = ExtractBestAnchor(
                     _lumPrev, _cols, capH, _bgLum,
-                    localBoxBot + (int)(4 * s),
-                    Math.Min(maxVLocal, localBoxBot + maxReach),
+                    localBoxBot + (int)(42 * s),
+                    Math.Min(maxVLocal, localBoxBot + (int)(190 * s)),
+                    midPatchH, false, localBoxTop
+                );
+
+                _anchorBelowFar = ExtractBestAnchor(
+                    _lumPrev, _cols, capH, _bgLum,
+                    localBoxBot + (int)(180 * s),
+                    Math.Min(maxVLocal, localBoxBot + (int)(440 * s)),
                     patchH, false, localBoxTop
                 );
 
@@ -900,9 +1034,17 @@ namespace Win32 {
                     );
                 }
 
-                if (_anchorAbove != null || _anchorBelow != null || _anchorSelf != null) {
+                if (_anchorAboveMicro != null || _anchorBelowMicro != null ||
+                    _anchorAboveNear != null || _anchorAboveFar != null ||
+                    _anchorBelowNear != null || _anchorBelowFar != null || _anchorSelf != null) {
                     _lastLocalBoxTop = localBoxTop;
+                    _lastDy = 0;
                     _hasLastPos = true;
+                    _lastFrameMatched = true;
+                    _hasSubTop = false;
+                    _hasSubBot = false;
+                    _subTopLocal = 0;
+                    _subBotLocal = capH;
                     _prevOccTop = -99999;
                     _prevOccBot = -99999;
                     _trackerActive = true;
@@ -1001,11 +1143,16 @@ namespace Win32 {
                 rowScore[i] = eSum + (dSum >> 1);
             }
 
+            int minActiveRows = (patchH >= 40) ? 6 : Math.Max(4, Math.Min(6, patchH / 6));
+            long minSumD = (patchH >= 40) ? ((long)cols * 55) : ((long)cols * Math.Max(24, patchH));
+            long minSumE = (patchH >= 40) ? ((long)cols * 36) : ((long)cols * Math.Max(16, (patchH * 2) / 3));
+
             int bestWinOffset = -1;
             double bestWeightedScore = -1.0;
             int maxSlide = span - patchH;
+            int slideStep = (patchH < 36) ? 1 : 2;
 
-            for (int wOff = 0; wOff <= maxSlide; wOff += 2) {
+            for (int wOff = 0; wOff <= maxSlide; wOff += slideStep) {
                 long sumD = 0;
                 long sumE = 0;
                 int activeRows = 0;
@@ -1019,7 +1166,7 @@ namespace Win32 {
                     }
                 }
 
-                if (activeRows < 6 || sumD < cols * 55 || sumE < cols * 36) {
+                if (activeRows < minActiveRows || sumD < minSumD || sumE < minSumE) {
                     continue;
                 }
 
@@ -1045,13 +1192,13 @@ namespace Win32 {
                     candRows.Add(r);
                 }
             }
-            if (candRows.Count < 6) return null;
+            if (candRows.Count < minActiveRows) return null;
 
             candRows.Sort((a, b) => rowScore[bestWinOffset + b].CompareTo(rowScore[bestWinOffset + a]));
 
             var picked = new List<int>();
             for (int pass = 0; pass < 2 && picked.Count < 26; pass++) {
-                int minSpacing = (pass == 0) ? 2 : 1;
+                int minSpacing = (pass == 0 && patchH >= 36) ? 2 : 1;
                 for (int i = 0; i < candRows.Count && picked.Count < 26; i++) {
                     int r = candRows[i];
                     bool tooClose = false;
@@ -1065,7 +1212,7 @@ namespace Win32 {
                 }
             }
 
-            if (picked.Count < 6) return null;
+            if (picked.Count < minActiveRows) return null;
             picked.Sort();
 
             int rowCount = picked.Count;
@@ -1112,12 +1259,85 @@ namespace Win32 {
         ) {
             matchedLocalBoxTop = 0;
             bestRatio = 999.0;
-            if (p == null || p.RowCount < 6 || capH <= p.PatchHeight) return false;
+            if (p == null || p.RowCount < 4 || capH <= p.PatchHeight) return false;
 
             int maxY = capH - p.PatchHeight;
+            int minCoarseSelf = Math.Max(10, p.TotalSelfDiff / 8);
+            int minFineSelf = Math.Max(18, (int)(p.TotalSelfDiff * 0.40));
+
+            // Fast velocity-predicted local window scan (+-64*scale around expectedY) for 5x faster continuous wheel tracking
+            if (hasHint) {
+                int expectedY = hintBoxTop + p.RelToBoxTop;
+                int radius = Math.Max(48, (int)(64 * _scale));
+                int locY0 = Math.Max(0, expectedY - radius);
+                int locY1 = Math.Min(maxY, expectedY + radius);
+                if (locY0 <= locY1) {
+                    int bestLocCoarseY = -1;
+                    double bestLocCoarseRatio = 999.0;
+                    for (int y = locY0; y <= locY1; y++) {
+                        int sad = 0;
+                        int selfD = 0;
+                        for (int ci = 0; ci < p.CoarseIndices.Length; ci++) {
+                            int ri = p.CoarseIndices[ci];
+                            int sy = y + p.RowOffsets[ri];
+                            if (sy >= occTop && sy <= occBot) continue;
+
+                            int rowBase = sy * cols;
+                            byte[] refRow = p.RowPixels[ri];
+                            for (int c = 0; c < cols; c += 2) {
+                                sad += Math.Abs(lum[rowBase + c] - refRow[c]);
+                            }
+                            selfD += (p.RowSelfDiff[ri] >> 1);
+                        }
+                        if (selfD < minCoarseSelf) continue;
+                        double cRatio = (double)sad / (double)selfD;
+                        if (cRatio < bestLocCoarseRatio) {
+                            bestLocCoarseRatio = cRatio;
+                            bestLocCoarseY = y;
+                        }
+                    }
+
+                    if (bestLocCoarseY >= 0 && bestLocCoarseRatio < 0.24) {
+                        int fy0 = Math.Max(locY0, bestLocCoarseY - 4);
+                        int fy1 = Math.Min(locY1, bestLocCoarseY + 4);
+                        int bestLocY = -1;
+                        double bestLocRaw = 999.0;
+                        double bestLocAdj = 999.0;
+                        for (int y = fy0; y <= fy1; y++) {
+                            int sad = 0;
+                            int selfD = 0;
+                            for (int ri = 0; ri < p.RowCount; ri++) {
+                                int sy = y + p.RowOffsets[ri];
+                                if (sy >= occTop && sy <= occBot) continue;
+
+                                int rowBase = sy * cols;
+                                byte[] refRow = p.RowPixels[ri];
+                                for (int c = 0; c < cols; c++) {
+                                    sad += Math.Abs(lum[rowBase + c] - refRow[c]);
+                                }
+                                selfD += p.RowSelfDiff[ri];
+                            }
+                            if (selfD < minFineSelf) continue;
+                            double rawR = (double)sad / (double)selfD;
+                            int predTop = y - p.RelToBoxTop;
+                            double adj = rawR + (0.00012 * Math.Abs(predTop - hintBoxTop));
+                            if (adj < bestLocAdj) {
+                                bestLocAdj = adj;
+                                bestLocRaw = rawR;
+                                bestLocY = y;
+                            }
+                        }
+                        if (bestLocY >= 0 && bestLocRaw < 0.17) {
+                            matchedLocalBoxTop = bestLocY - p.RelToBoxTop;
+                            bestRatio = bestLocRaw;
+                            return true;
+                        }
+                    }
+                }
+            }
+
             int[] topY = new int[4] { -1, -1, -1, -1 };
             double[] topScore = new double[4] { 999.0, 999.0, 999.0, 999.0 };
-            int minCoarseSelf = Math.Max(12, p.TotalSelfDiff / 8);
 
             // Pass 1: Fast 1-pixel-step coarse scan across entire chat column height (zero odd-pixel aliasing)
             for (int y = 0; y <= maxY; y++) {
@@ -1178,7 +1398,6 @@ namespace Win32 {
             }
 
             // Pass 2: Exact 1-physical-pixel refinement around top-4 coarse peaks
-            int minFineSelf = Math.Max(24, (int)(p.TotalSelfDiff * 0.40));
             int bestY = -1;
             double bestAdjScore = 999.0;
 
@@ -1312,38 +1531,246 @@ namespace Win32 {
         ) {
             var res = new TrackStepResult { Status = 3 };
 
-            int predA = 0, predB = 0, predS = 0;
-            double ratioA = 999.0, ratioB = 999.0, ratioS = 999.0;
+            int boxSpanTop = _lastLocalBoxTop;
+            int boxSpanBot = _lastLocalBoxTop + _boxHeight;
+            int bandTop = (occTop > -9000) ? Math.Min(boxSpanTop, occTop) : boxSpanTop;
+            int bandBot = (occTop > -9000) ? Math.Max(boxSpanBot, occBot) : boxSpanBot;
+            if (_prevOccTop > -9000) {
+                bandTop = Math.Min(bandTop, _prevOccTop);
+                bandBot = Math.Max(bandBot, _prevOccBot);
+            }
 
-            bool okA = MatchAnchor(_anchorAbove, _lumCurr, _cols, capH, occTop, occBot, _lastLocalBoxTop, _hasLastPos, out predA, out ratioA);
-            bool okB = MatchAnchor(_anchorBelow, _lumCurr, _cols, capH, occTop, occBot, _lastLocalBoxTop, _hasLastPos, out predB, out ratioB);
+            // Fast <0.05ms zero-motion short-circuit when stationary (20 full-height rows + dense 4px local neighborhood bands)
+            if (_lastFrameMatched && _hasLastPos && capH == _prevCapH && _lumPrev != null &&
+                fgWr.Left == _origFgRect.Left && fgWr.Top == _origFgRect.Top) {
+                int sampleRows = 0;
+                int diffPixels = 0;
+                int yStart = Math.Max(4, (int)(44 * _scale));
+                int yEnd = Math.Min(capH - 4, capH - (int)(44 * _scale));
+                int yStep = Math.Max(8, (yEnd - yStart) / 20);
+                if (yEnd > yStart) {
+                    for (int y = yStart; y <= yEnd; y += yStep) {
+                        if (occTop > -9000 && y >= occTop - 6 && y <= occBot + 6) continue;
+                        if (_prevOccTop > -9000 && y >= _prevOccTop - 6 && y <= _prevOccBot + 6) continue;
+                        sampleRows++;
+                        int rowOff = y * _cols;
+                        for (int c = 0; c < _cols; c += 2) {
+                            if (_lumCurr[rowOff + c] != _lumPrev[rowOff + c]) {
+                                diffPixels++;
+                                break;
+                            }
+                        }
+                        if (diffPixels > 0) break;
+                    }
+                }
+                if (diffPixels == 0) {
+                    int nearStep = Math.Max(2, (int)(4 * _scale));
+                    int na0 = Math.Max(4, bandTop - (int)(90 * _scale));
+                    int na1 = bandTop - 6;
+                    for (int y = na0; y <= na1 && diffPixels == 0; y += nearStep) {
+                        sampleRows++;
+                        int rowOff = y * _cols;
+                        for (int c = 0; c < _cols; c += 2) {
+                            if (_lumCurr[rowOff + c] != _lumPrev[rowOff + c]) { diffPixels++; break; }
+                        }
+                    }
+                    int nb0 = bandBot + 6;
+                    int nb1 = Math.Min(capH - 4, bandBot + (int)(90 * _scale));
+                    for (int y = nb0; y <= nb1 && diffPixels == 0; y += nearStep) {
+                        sampleRows++;
+                        int rowOff = y * _cols;
+                        for (int c = 0; c < _cols; c += 2) {
+                            if (_lumCurr[rowOff + c] != _lumPrev[rowOff + c]) { diffPixels++; break; }
+                        }
+                    }
+                }
+                if (sampleRows >= 6 && diffPixels == 0) {
+                    _lastDy = 0;
+                    _prevOccTop = occTop;
+                    _prevOccBot = occBot;
+                    int baseTop0 = _vTopRel - _stripTopOffset;
+                    int baseBot0 = Math.Min(_vBotRel, fgH - _stripBotMargin) - _stripTopOffset;
+                    int effTop0 = _hasSubTop ? Math.Max(baseTop0, _subTopLocal) : baseTop0;
+                    int effBot0 = _hasSubBot ? Math.Min(baseBot0, _subBotLocal) : baseBot0;
+                    res.Status = 4;
+                    res.BoxLeft = fgWr.Left + _relBoxLeft;
+                    res.BoxTop = capTop + _lastLocalBoxTop;
+                    res.BoxWidth = _boxWidth;
+                    res.BoxHeight = _boxHeight;
+                    res.ViewportTop = capTop + effTop0;
+                    res.ViewportBottom = capTop + Math.Max(effTop0, effBot0);
+                    res.Moved = false;
+                    return res;
+                }
+            }
+
+            // Detect whether the immediate +-160*scale local neighborhood around the box actually changed
+            bool localNeighborhoodChanged = false;
+            if (_hasLastPos && capH == _prevCapH && _lumPrev != null) {
+                int stepLocal = Math.Max(2, (int)(4 * _scale));
+                int changedRows = 0;
+                int la0 = Math.Max(2, bandTop - (int)(160 * _scale));
+                int la1 = bandTop - 5;
+                for (int y = la0; y <= la1 && changedRows < 2; y += stepLocal) {
+                    int off = y * _cols;
+                    int rowAbsDiff = 0;
+                    for (int c = 0; c < _cols; c++) {
+                        rowAbsDiff += Math.Abs(_lumCurr[off + c] - _lumPrev[off + c]);
+                    }
+                    if (rowAbsDiff >= _cols * 2) changedRows++;
+                }
+                int lb0 = bandBot + 5;
+                int lb1 = Math.Min(capH - 3, bandBot + (int)(160 * _scale));
+                for (int y = lb0; y <= lb1 && changedRows < 2; y += stepLocal) {
+                    int off = y * _cols;
+                    int rowAbsDiff = 0;
+                    for (int c = 0; c < _cols; c++) {
+                        rowAbsDiff += Math.Abs(_lumCurr[off + c] - _lumPrev[off + c]);
+                    }
+                    if (rowAbsDiff >= _cols * 2) changedRows++;
+                }
+                if (!isOverlayVisible && _prevOccTop <= -9000 && changedRows < 2) {
+                    int ls0 = Math.Max(2, boxSpanTop + 4);
+                    int ls1 = Math.Min(capH - 3, boxSpanBot - 4);
+                    for (int y = ls0; y <= ls1 && changedRows < 2; y += stepLocal) {
+                        int off = y * _cols;
+                        int rowAbsDiff = 0;
+                        for (int c = 0; c < _cols; c++) {
+                            rowAbsDiff += Math.Abs(_lumCurr[off + c] - _lumPrev[off + c]);
+                        }
+                        if (rowAbsDiff >= _cols * 2) changedRows++;
+                    }
+                }
+                localNeighborhoodChanged = (changedRows >= 2);
+            }
+
+            int hintTop = _hasLastPos ? (_lastLocalBoxTop + (_lastFrameMatched ? _lastDy : 0)) : 0;
+
+            // Slots 0..3 = Micro & Near, Slots 4..5 = Far
+            AnchorPatch[] patches = new AnchorPatch[6] {
+                _anchorAboveMicro, _anchorBelowMicro,
+                _anchorAboveNear,  _anchorBelowNear,
+                _anchorAboveFar,   _anchorBelowFar
+            };
+            int[] validSlots = new int[6];
+            int[] preds = new int[6];
+            double[] ratios = new double[6];
+            int validCount = 0;
+
+            for (int i = 0; i < 6; i++) {
+                if (patches[i] == null) continue;
+                int pTop = 0;
+                double pRatio = 999.0;
+                if (MatchAnchor(patches[i], _lumCurr, _cols, capH, occTop, occBot, hintTop, _hasLastPos, out pTop, out pRatio)) {
+                    validSlots[validCount] = i;
+                    preds[validCount] = pTop;
+                    ratios[validCount] = pRatio;
+                    validCount++;
+                }
+            }
+
+            int predS = 0;
+            double ratioS = 999.0;
             bool okS = false;
-            if (!okA && !okB && !isOverlayVisible && _anchorSelf != null) {
-                okS = MatchAnchor(_anchorSelf, _lumCurr, _cols, capH, -99999, -99999, _lastLocalBoxTop, _hasLastPos, out predS, out ratioS);
+            if (validCount == 0 && !isOverlayVisible && _anchorSelf != null) {
+                okS = MatchAnchor(_anchorSelf, _lumCurr, _cols, capH, -99999, -99999, hintTop, _hasLastPos, out predS, out ratioS);
                 if (okS && ratioS >= 0.38) okS = false;
             }
 
-            if (!okA && !okB && !okS) {
+            if (validCount == 0 && !okS) {
+                _lastFrameMatched = false;
+                _lastDy = 0;
                 res.Status = 3;
                 return res;
             }
 
             int predLocalTop = 0;
             double winRatio = 999.0;
-            if (okA && okB) {
-                if (Math.Abs(predA - predB) <= 3) {
-                    predLocalTop = (ratioA <= ratioB) ? predA : predB;
-                    winRatio = Math.Min(ratioA, ratioB);
-                } else {
-                    predLocalTop = (ratioA <= ratioB) ? predA : predB;
-                    winRatio = Math.Min(ratioA, ratioB);
+            if (validCount > 0) {
+                bool choseNestedMoving = false;
+
+                // Nested Level-2 sub-scroller disambiguation: if inner neighborhood moved while outer stationary anchors predict dy=0
+                if (_hasLastPos && localNeighborhoodChanged) {
+                    int movingCount = 0;
+                    int statCount = 0;
+                    for (int i = 0; i < validCount; i++) {
+                        int dPred = Math.Abs(preds[i] - _lastLocalBoxTop);
+                        if (dPred >= 2) movingCount++;
+                        else if (dPred <= 1) statCount++;
+                    }
+
+                    if (movingCount > 0 && statCount > 0) {
+                        int bestMovClusterIdx = -1;
+                        int bestMovClusterSize = -1;
+                        double bestMovClusterRatio = 999.0;
+                        int bestSingleNearMovIdx = -1;
+                        double bestSingleNearMovRatio = 999.0;
+
+                        for (int i = 0; i < validCount; i++) {
+                            if (Math.Abs(preds[i] - _lastLocalBoxTop) < 2) continue;
+
+                            if (validSlots[i] <= 3 && ratios[i] < 0.28 && ratios[i] < bestSingleNearMovRatio) {
+                                bestSingleNearMovRatio = ratios[i];
+                                bestSingleNearMovIdx = i;
+                            }
+
+                            int cSize = 0;
+                            for (int j = 0; j < validCount; j++) {
+                                if (Math.Abs(preds[j] - _lastLocalBoxTop) < 2) continue;
+                                if (Math.Abs(preds[i] - preds[j]) <= 3) cSize++;
+                            }
+                            if (cSize > bestMovClusterSize ||
+                                (cSize == bestMovClusterSize && ratios[i] < bestMovClusterRatio)) {
+                                bestMovClusterSize = cSize;
+                                bestMovClusterRatio = ratios[i];
+                                bestMovClusterIdx = i;
+                            }
+                        }
+
+                        int chosenMovIdx = -1;
+                        if (bestMovClusterSize >= 2 && bestMovClusterRatio < 0.36) {
+                            chosenMovIdx = bestMovClusterIdx;
+                        } else if (bestSingleNearMovIdx >= 0) {
+                            chosenMovIdx = bestSingleNearMovIdx;
+                        }
+
+                        if (chosenMovIdx >= 0) {
+                            choseNestedMoving = true;
+                            predLocalTop = preds[chosenMovIdx];
+                            winRatio = ratios[chosenMovIdx];
+                            int winDy = predLocalTop - _lastLocalBoxTop;
+                            if (Math.Abs(winDy) >= 3) {
+                                for (int k = 0; k < validCount; k++) {
+                                    if (Math.Abs(preds[k] - _lastLocalBoxTop) <= 1) {
+                                        EvictAnchorSlot(validSlots[k]);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-            } else if (okA) {
-                predLocalTop = predA;
-                winRatio = ratioA;
-            } else if (okB) {
-                predLocalTop = predB;
-                winRatio = ratioB;
+
+                if (!choseNestedMoving) {
+                    int bestIdx = 0;
+                    int bestClusterSize = -1;
+                    double bestClusterRatio = 999.0;
+                    for (int i = 0; i < validCount; i++) {
+                        int clusterSize = 0;
+                        for (int j = 0; j < validCount; j++) {
+                            if (Math.Abs(preds[i] - preds[j]) <= 3) {
+                                clusterSize++;
+                            }
+                        }
+                        if (clusterSize > bestClusterSize ||
+                            (clusterSize == bestClusterSize && ratios[i] < bestClusterRatio)) {
+                            bestClusterSize = clusterSize;
+                            bestClusterRatio = ratios[i];
+                            bestIdx = i;
+                        }
+                    }
+                    predLocalTop = preds[bestIdx];
+                    winRatio = ratios[bestIdx];
+                }
             } else {
                 predLocalTop = predS;
                 winRatio = ratioS;
@@ -1351,7 +1778,7 @@ namespace Win32 {
 
             int dy = _hasLastPos ? (predLocalTop - _lastLocalBoxTop) : 0;
 
-            // Refine stationary top header & bottom composer viewport boundaries during actual scrolling
+            // Refine stationary top header, bottom composer, AND nested Level-2 sub-scroller viewport boundaries
             if (_hasLastPos && capH == _prevCapH && _lumPrev != null &&
                 Math.Abs(dy) >= Math.Max(3, (int)(3 * _scale)) && Math.Abs(dy) <= (int)(360 * _scale)) {
 
@@ -1374,27 +1801,176 @@ namespace Win32 {
                         }
                     }
                 }
+
+                int baseTopLoc = Math.Max(0, _vTopRel - _stripTopOffset);
+                int baseBotLoc = Math.Min(capH - 1, Math.Min(_vBotRel, fgH - _stripBotMargin) - _stripTopOffset);
+
+                // A) If a sub-scroller viewport was learned, check if the OUTER page itself just scrolled by dy
+                bool outerScrolledWithDy = false;
+                if (_hasSubTop || _hasSubBot) {
+                    int outerMovedRows = 0;
+                    if (_hasSubTop) {
+                        int ot0 = Math.Max(baseTopLoc, _subTopLocal - (int)(56 * _scale));
+                        int ot1 = _subTopLocal - (int)(5 * _scale);
+                        for (int yPrev = ot0; yPrev <= ot1 && outerMovedRows < 4; yPrev += 2) {
+                            if (_prevOccTop > -9000 && yPrev >= _prevOccTop - 4 && yPrev <= _prevOccBot + 4) continue;
+                            int yCurr = yPrev + dy;
+                            if (yCurr < baseTopLoc || yCurr > baseBotLoc) continue;
+                            if (occTop > -9000 && yCurr >= occTop - 4 && yCurr <= occBot + 4) continue;
+                            int offP = yPrev * _cols;
+                            int offC = yCurr * _cols;
+                            int cSum = 0, mDiff = 0, sDiff = 0;
+                            for (int c = 0; c < _cols; c++) {
+                                int pv = _lumPrev[offP + c];
+                                cSum += Math.Abs(pv - _bgLum);
+                                mDiff += Math.Abs(_lumCurr[offC + c] - pv);
+                                sDiff += Math.Abs(_lumCurr[offP + c] - pv);
+                            }
+                            if (cSum >= _cols * 4 && (mDiff * 10 <= _cols * 22) && (sDiff >= _cols * 5)) {
+                                outerMovedRows++;
+                            }
+                        }
+                    }
+                    if (_hasSubBot && outerMovedRows < 3) {
+                        int ob0 = _subBotLocal + (int)(5 * _scale);
+                        int ob1 = Math.Min(baseBotLoc, _subBotLocal + (int)(56 * _scale));
+                        for (int yPrev = ob0; yPrev <= ob1 && outerMovedRows < 4; yPrev += 2) {
+                            if (_prevOccTop > -9000 && yPrev >= _prevOccTop - 4 && yPrev <= _prevOccBot + 4) continue;
+                            int yCurr = yPrev + dy;
+                            if (yCurr < baseTopLoc || yCurr > baseBotLoc) continue;
+                            if (occTop > -9000 && yCurr >= occTop - 4 && yCurr <= occBot + 4) continue;
+                            int offP = yPrev * _cols;
+                            int offC = yCurr * _cols;
+                            int cSum = 0, mDiff = 0, sDiff = 0;
+                            for (int c = 0; c < _cols; c++) {
+                                int pv = _lumPrev[offP + c];
+                                cSum += Math.Abs(pv - _bgLum);
+                                mDiff += Math.Abs(_lumCurr[offC + c] - pv);
+                                sDiff += Math.Abs(_lumCurr[offP + c] - pv);
+                            }
+                            if (cSum >= _cols * 4 && (mDiff * 10 <= _cols * 22) && (sDiff >= _cols * 5)) {
+                                outerMovedRows++;
+                            }
+                        }
+                    }
+                    if (outerMovedRows >= 3) {
+                        outerScrolledWithDy = true;
+                        if (_hasSubTop) {
+                            _subTopLocal = Math.Max(0, Math.Min(capH, _subTopLocal + dy));
+                        }
+                        if (_hasSubBot) {
+                            _subBotLocal = Math.Max(0, Math.Min(capH, _subBotLocal + dy));
+                        }
+                    }
+                }
+
+                // B) Detect stationary Level-2 sub-scroller top/bottom clip walls anywhere above/below the moving box
+                if (!outerScrolledWithDy) {
+                    int maxTopScanY = Math.Min(capH - 3, Math.Max(predLocalTop, _lastLocalBoxTop) - (int)(4 * _scale));
+                    maxTopScanY = Math.Min(maxTopScanY, predLocalTop + _boxHeight - (int)(24 * _scale));
+                    int minTopScanY = Math.Max(2, baseTopLoc + 2);
+                    if (maxTopScanY >= minTopScanY + 4) {
+                        int lowestStatAbove = -1;
+                        for (int y = minTopScanY; y <= maxTopScanY; y++) {
+                            int nearHits = 0;
+                            for (int ny = y - 2; ny <= y + 2; ny++) {
+                                if (ny < 0 || ny >= capH) continue;
+                                if (CheckStationaryRow(_lumPrev, _lumCurr, _cols, capH, _bgLum, ny, dy, occTop, occBot, _prevOccTop, _prevOccBot)) {
+                                    nearHits++;
+                                }
+                            }
+                            if (nearHits >= 2) {
+                                lowestStatAbove = y;
+                            }
+                        }
+                        if (lowestStatAbove > baseTopLoc + (int)(16 * _scale)) {
+                            int candSubTop = lowestStatAbove + (int)(4 * _scale);
+                            if (!_hasSubTop || candSubTop > _subTopLocal) {
+                                _hasSubTop = true;
+                                _subTopLocal = candSubTop;
+                            }
+                        }
+                    }
+
+                    int minBotScanY = Math.Max(2, Math.Min(predLocalTop, _lastLocalBoxTop) + _boxHeight + (int)(4 * _scale));
+                    minBotScanY = Math.Max(minBotScanY, predLocalTop + (int)(24 * _scale));
+                    int maxBotScanY = Math.Min(capH - 3, baseBotLoc - 2);
+                    if (maxBotScanY >= minBotScanY + 4) {
+                        int highestStatBelow = -1;
+                        for (int y = maxBotScanY; y >= minBotScanY; y--) {
+                            int nearHits = 0;
+                            for (int ny = y - 2; ny <= y + 2; ny++) {
+                                if (ny < 0 || ny >= capH) continue;
+                                if (CheckStationaryRow(_lumPrev, _lumCurr, _cols, capH, _bgLum, ny, dy, occTop, occBot, _prevOccTop, _prevOccBot)) {
+                                    nearHits++;
+                                }
+                            }
+                            if (nearHits >= 2) {
+                                highestStatBelow = y;
+                            }
+                        }
+                        if (highestStatBelow >= 0 && highestStatBelow < baseBotLoc - (int)(16 * _scale)) {
+                            int candSubBot = highestStatBelow - (int)(4 * _scale);
+                            if (!_hasSubBot || candSubBot < _subBotLocal) {
+                                _hasSubBot = true;
+                                _subBotLocal = candSubBot;
+                            }
+                        }
+                    }
+                }
             }
 
-            // Lazily acquire missing opposite-side anchor once scrolling reveals uncovered content
+            // Lazily acquire any missing Micro, Near, or Far anchor (strictly bounded inside Level-2 sub-viewport when active!)
             if (winRatio < 0.28) {
+                int microPatchH = Math.Max(16, (int)(26 * _scale));
+                int midPatchH = Math.Max(24, (int)(44 * _scale));
                 int patchH = Math.Max(28, (int)(56 * _scale));
                 int minVLocal = Math.Max(0, _vTopRel - _stripTopOffset);
                 int maxVLocal = Math.Min(capH, _vBotRel - _stripTopOffset);
+                if (_hasSubTop) minVLocal = Math.Max(minVLocal, _subTopLocal);
+                if (_hasSubBot) maxVLocal = Math.Min(maxVLocal, _subBotLocal);
                 int curLocalBot = predLocalTop + _boxHeight;
 
-                if (_anchorBelow == null) {
-                    int s0 = Math.Max(curLocalBot + (int)(6 * _scale), occBot + 4);
-                    int s1 = Math.Min(maxVLocal, curLocalBot + (int)(320 * _scale));
-                    if (s1 - s0 >= patchH + 12) {
-                        _anchorBelow = ExtractBestAnchor(_lumCurr, _cols, capH, _bgLum, s0, s1, patchH, false, predLocalTop);
+                if (_anchorBelowMicro == null) {
+                    int s0 = Math.Max(curLocalBot + (int)(3 * _scale), (occTop > -9000 ? occBot + 3 : curLocalBot + (int)(3 * _scale)));
+                    int s1 = Math.Min(maxVLocal, curLocalBot + (int)(52 * _scale));
+                    if (s1 - s0 >= microPatchH + 4) {
+                        _anchorBelowMicro = ExtractBestAnchor(_lumCurr, _cols, capH, _bgLum, s0, s1, microPatchH, false, predLocalTop);
                     }
                 }
-                if (_anchorAbove == null) {
-                    int s0 = Math.Max(minVLocal, predLocalTop - (int)(320 * _scale));
-                    int s1 = Math.Min(predLocalTop - (int)(6 * _scale), (occTop > -9000 ? occTop - 4 : predLocalTop - 4));
+                if (_anchorBelowNear == null) {
+                    int s0 = Math.Max(curLocalBot + (int)(42 * _scale), (occTop > -9000 ? occBot + 4 : curLocalBot + (int)(42 * _scale)));
+                    int s1 = Math.Min(maxVLocal, curLocalBot + (int)(190 * _scale));
+                    if (s1 - s0 >= midPatchH + 8) {
+                        _anchorBelowNear = ExtractBestAnchor(_lumCurr, _cols, capH, _bgLum, s0, s1, midPatchH, false, predLocalTop);
+                    }
+                }
+                if (_anchorBelowFar == null) {
+                    int s0 = Math.Max(curLocalBot + (int)(180 * _scale), (occTop > -9000 ? occBot + 4 : curLocalBot + (int)(180 * _scale)));
+                    int s1 = Math.Min(maxVLocal, curLocalBot + (int)(440 * _scale));
                     if (s1 - s0 >= patchH + 12) {
-                        _anchorAbove = ExtractBestAnchor(_lumCurr, _cols, capH, _bgLum, s0, s1, patchH, true, predLocalTop);
+                        _anchorBelowFar = ExtractBestAnchor(_lumCurr, _cols, capH, _bgLum, s0, s1, patchH, false, predLocalTop);
+                    }
+                }
+                if (_anchorAboveMicro == null) {
+                    int s0 = Math.Max(minVLocal, predLocalTop - (int)(52 * _scale));
+                    int s1 = Math.Min(predLocalTop - (int)(3 * _scale), (occTop > -9000 ? occTop - 3 : predLocalTop - (int)(3 * _scale)));
+                    if (s1 - s0 >= microPatchH + 4) {
+                        _anchorAboveMicro = ExtractBestAnchor(_lumCurr, _cols, capH, _bgLum, s0, s1, microPatchH, true, predLocalTop);
+                    }
+                }
+                if (_anchorAboveNear == null) {
+                    int s0 = Math.Max(minVLocal, predLocalTop - (int)(190 * _scale));
+                    int s1 = Math.Min(predLocalTop - (int)(42 * _scale), (occTop > -9000 ? occTop - 4 : predLocalTop - (int)(42 * _scale)));
+                    if (s1 - s0 >= midPatchH + 8) {
+                        _anchorAboveNear = ExtractBestAnchor(_lumCurr, _cols, capH, _bgLum, s0, s1, midPatchH, true, predLocalTop);
+                    }
+                }
+                if (_anchorAboveFar == null) {
+                    int s0 = Math.Max(minVLocal, predLocalTop - (int)(440 * _scale));
+                    int s1 = Math.Min(predLocalTop - (int)(180 * _scale), (occTop > -9000 ? occTop - 4 : predLocalTop - (int)(180 * _scale)));
+                    if (s1 - s0 >= patchH + 12) {
+                        _anchorAboveFar = ExtractBestAnchor(_lumCurr, _cols, capH, _bgLum, s0, s1, patchH, true, predLocalTop);
                     }
                 }
             }
@@ -1413,15 +1989,22 @@ namespace Win32 {
             _origFgRect.Top = fgWr.Top;
             _origFgRect.Bottom = fgWr.Bottom;
             _lastLocalBoxTop = predLocalTop;
+            _lastDy = dy;
             _hasLastPos = true;
+            _lastFrameMatched = true;
+
+            int baseTopFinal = _vTopRel - _stripTopOffset;
+            int baseBotFinal = Math.Min(_vBotRel, fgH - _stripBotMargin) - _stripTopOffset;
+            int effTopLocal = _hasSubTop ? Math.Max(baseTopFinal, _subTopLocal) : baseTopFinal;
+            int effBotLocal = _hasSubBot ? Math.Min(baseBotFinal, _subBotLocal) : baseBotFinal;
 
             res.Status = 4;
             res.BoxLeft = fgWr.Left + _relBoxLeft;
             res.BoxTop = capTop + predLocalTop;
             res.BoxWidth = _boxWidth;
             res.BoxHeight = _boxHeight;
-            res.ViewportTop = fgWr.Top + _vTopRel;
-            res.ViewportBottom = fgWr.Top + Math.Min(_vBotRel, fgH - _stripBotMargin);
+            res.ViewportTop = capTop + effTopLocal;
+            res.ViewportBottom = capTop + Math.Max(effTopLocal, effBotLocal);
             res.Moved = moved;
             return res;
         }
@@ -1550,18 +2133,34 @@ namespace Win32 {
             _prevCapH = capH;
 
             int initLocalTop = docBoxTop - initScroll;
-            _anchorAbove = ExtractBestAnchor(_lumPrev, cols, capH, bg, initLocalTop - 260, initLocalTop - 4, 56, true, initLocalTop);
-            _anchorBelow = ExtractBestAnchor(_lumPrev, cols, capH, bg, initLocalTop + _boxHeight + 4, initLocalTop + _boxHeight + 260, 56, false, initLocalTop);
-            _anchorSelf  = ExtractBestAnchor(_lumPrev, cols, capH, bg, initLocalTop + 6, initLocalTop + _boxHeight - 6, 56, false, initLocalTop);
+            _anchorAboveMicro = ExtractBestAnchor(_lumPrev, cols, capH, bg, initLocalTop - 52, initLocalTop - 3, 26, true, initLocalTop);
+            _anchorBelowMicro = ExtractBestAnchor(_lumPrev, cols, capH, bg, initLocalTop + _boxHeight + 3, initLocalTop + _boxHeight + 52, 26, false, initLocalTop);
+            _anchorAboveNear  = ExtractBestAnchor(_lumPrev, cols, capH, bg, initLocalTop - 190, initLocalTop - 42, 44, true, initLocalTop);
+            _anchorAboveFar   = ExtractBestAnchor(_lumPrev, cols, capH, bg, Math.Max(44, initLocalTop - 440), initLocalTop - 180, 56, true, initLocalTop);
+            _anchorBelowNear  = ExtractBestAnchor(_lumPrev, cols, capH, bg, initLocalTop + _boxHeight + 42, initLocalTop + _boxHeight + 190, 44, false, initLocalTop);
+            _anchorBelowFar   = ExtractBestAnchor(_lumPrev, cols, capH, bg, initLocalTop + _boxHeight + 180, Math.Min(capH - 96, initLocalTop + _boxHeight + 440), 56, false, initLocalTop);
+            _anchorSelf       = ExtractBestAnchor(_lumPrev, cols, capH, bg, initLocalTop + 6, initLocalTop + _boxHeight - 6, 56, false, initLocalTop);
 
-            if (_anchorAbove == null || _anchorBelow == null || _anchorSelf == null) {
+            if (_anchorAboveMicro == null || _anchorBelowMicro == null ||
+                _anchorAboveNear == null || _anchorAboveFar == null ||
+                _anchorBelowNear == null || _anchorBelowFar == null || _anchorSelf == null) {
                 ResetTracker();
                 return "FAIL:anchors_null";
             }
 
             _lastLocalBoxTop = initLocalTop;
+            _lastDy = 0;
             _hasLastPos = true;
+            _lastFrameMatched = true;
             _trackerActive = true;
+
+            // Step 0: Zero-motion identical frame short-circuit -> Status = 4, Moved = false
+            renderFrame(initScroll, true, initLocalTop, initLocalTop + _boxHeight, _lumCurr);
+            var r0 = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, initLocalTop - 2, initLocalTop + _boxHeight + 2);
+            if (r0.Status != 4 || r0.Moved || r0.BoxTop != (34 + initLocalTop)) {
+                ResetTracker();
+                return string.Format("FAIL:step0_shortcircuit_st_{0}_moved_{1}_top_{2}", r0.Status, r0.Moved, r0.BoxTop);
+            }
 
             // Step 1: Scroll down +73px while overlay at old [320 .. 500] occludes the screen
             int scroll1 = initScroll + 73; // expected localTop = 320 - 73 = 247
@@ -1588,6 +2187,29 @@ namespace Win32 {
             if (r2.ViewportTop < 70 || r2.ViewportBottom > 850) {
                 ResetTracker();
                 return string.Format("FAIL:chrome_bounds_vTop_{0}_vBot_{1}", r2.ViewportTop, r2.ViewportBottom);
+            }
+
+            // Step 2b: Fast wheel flick where BOTH Near anchors are simultaneously occluded:
+            // First move to scroll2a = 650 (localTop = 170, overlay at [170 .. 350]),
+            // then jump +115px to scroll2b = 765 (new localTop = 55, new localBot = 235):
+            // _anchorAboveFar (<0) is offscreen, _anchorAboveNear (-5..51) is under top header chrome [0..42],
+            // AND _anchorBelowNear (239..295) lands straight inside old overlay [168..352] -> _anchorBelowFar locks exact pixel!
+            int curLocal2 = docBoxTop - scroll2;
+            int scroll2a = 650;
+            renderFrame(scroll2a, true, curLocal2, curLocal2 + _boxHeight, _lumCurr);
+            var r2a = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, curLocal2 - 2, curLocal2 + _boxHeight + 2);
+            if (r2a.Status != 4 || Math.Abs(r2a.BoxTop - (34 + (docBoxTop - scroll2a))) > 1) {
+                ResetTracker();
+                return string.Format("FAIL:step2a_got_{0}_st_{1}", r2a.BoxTop, r2a.Status);
+            }
+            int curLocal2a = docBoxTop - scroll2a; // 170
+            int scroll2b = scroll2a + 115;         // 765 -> expected localTop = 55
+            renderFrame(scroll2b, true, curLocal2a, curLocal2a + _boxHeight, _lumCurr);
+            var r2b = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, curLocal2a - 2, curLocal2a + _boxHeight + 2);
+            int exp2b = 34 + (docBoxTop - scroll2b);
+            if (r2b.Status != 4 || Math.Abs(r2b.BoxTop - exp2b) > 1) {
+                ResetTracker();
+                return string.Format("FAIL:step2b_far_anchor_got_{0}_exp_{1}_st_{2}", r2b.BoxTop, exp2b, r2b.Status);
             }
 
             // Step 3: Scroll way past top edge (+950px, completely offscreen) -> NotFound
@@ -1620,6 +2242,256 @@ namespace Win32 {
                 return string.Format("FAIL:step5_neg_got_{0},{1}_exp_{2},{3}", r5.BoxLeft, r5.BoxTop, exp5Left, exp5Top);
             }
 
+            // Step 6: Nested Level-2 Sub-Scroller + Outer Scroller Co-Scroll Test
+            ResetTracker();
+            _scale = 1.0;
+            _cols = cols;
+            _bgLum = bg;
+            _boxWidth = 600;
+            _boxHeight = 160;
+            _relBoxLeft = 50;
+            _stripTopOffset = 34;
+            _stripBotMargin = 12;
+            _vTopRel = 78;
+            _vBotRel = 838;
+            _origFgRect = fakeWr;
+
+            int outerDocH = 2000;
+            byte[] outerDoc = new byte[outerDocH * cols];
+            for (int i = 0; i < outerDoc.Length; i++) outerDoc[i] = (byte)bg;
+            var rngOuter = new Random(20270102);
+            for (int line = 0; line < 82; line++) {
+                int y0 = 40 + line * 22;
+                int lineLen = 45 + rngOuter.Next(68);
+                for (int chX = 4; chX + 5 < lineLen; chX += 6) {
+                    int gm = rngOuter.Next(1, 64);
+                    byte ink = (byte)(165 + rngOuter.Next(60));
+                    for (int dy2 = 0; dy2 < 12; dy2++) {
+                        bool hb = ((gm & 1) != 0 && dy2 == 0) || ((gm & 2) != 0 && dy2 == 6) || ((gm & 4) != 0 && dy2 == 11);
+                        for (int dx = 0; dx < 4; dx++) {
+                            bool vs = ((gm & 8) != 0 && dx == 0) || ((gm & 16) != 0 && dx == 3) || ((gm & 32) != 0 && dx == (dy2 >> 2));
+                            if (hb || vs) outerDoc[(y0 + dy2) * cols + (chX + dx)] = ink;
+                        }
+                    }
+                }
+            }
+
+            int innerDocH = 1600;
+            byte[] innerDoc = new byte[innerDocH * cols];
+            for (int i = 0; i < innerDoc.Length; i++) innerDoc[i] = (byte)bg;
+            var rngInner = new Random(20270103);
+            for (int line = 0; line < 62; line++) {
+                int y0 = 32 + line * 24;
+                int lineLen = 38 + rngInner.Next(68);
+                for (int chX = 10; chX + 5 < lineLen; chX += 6) {
+                    int gm = rngInner.Next(1, 64);
+                    byte ink = (byte)(132 + rngInner.Next(60));
+                    for (int dy2 = 0; dy2 < 12; dy2++) {
+                        bool hb = ((gm & 1) != 0 && dy2 == 0) || ((gm & 2) != 0 && dy2 == 6) || ((gm & 4) != 0 && dy2 == 11);
+                        for (int dx = 0; dx < 4; dx++) {
+                            bool vs = ((gm & 8) != 0 && dx == 0) || ((gm & 16) != 0 && dx == 3) || ((gm & 32) != 0 && dx == (dy2 >> 2));
+                            if (hb || vs) innerDoc[(y0 + dy2) * cols + (chX + dx)] = ink;
+                        }
+                    }
+                }
+            }
+
+            // Level-2 sub-scroller sits at outerDoc [420 .. 850] (so at outerScroll=200 it occupies screen local [220 .. 650],
+            // surrounded by stationary outer prose at [60..210] above and [660..800] below!)
+            int subOuterTop = 420;
+            int subOuterBot = 850;
+            int innerBoxTop = 435; // At innerScroll=400 -> screen localTop = 220 + (435 - 400) = 255 (only ONE 26px inner line above it!)
+
+            Action<int, int, bool, int, int, byte[]> renderNested = (oScroll, iScroll, drawOv, ovT, ovB, dst) => {
+                for (int y = 0; y < capH; y++) {
+                    int oDocY = Math.Max(0, Math.Min(outerDocH - 1, oScroll + y));
+                    if (oDocY >= subOuterTop && oDocY <= subOuterBot) {
+                        if (oDocY < subOuterTop + 4 || oDocY > subOuterBot - 4) {
+                            // Clean padding margin around Level-2 sub-scroller boundary
+                            for (int c = 0; c < cols; c++) dst[y * cols + c] = (byte)bg;
+                        } else {
+                            int iDocY = Math.Max(0, Math.Min(innerDocH - 1, iScroll + (oDocY - subOuterTop)));
+                            Buffer.BlockCopy(innerDoc, iDocY * cols, dst, y * cols, cols);
+                        }
+                    } else {
+                        Buffer.BlockCopy(outerDoc, oDocY * cols, dst, y * cols, cols);
+                    }
+                }
+                for (int y = 0; y <= 42; y++) {
+                    for (int c = 0; c < cols; c++) {
+                        dst[y * cols + c] = (byte)((y == 42) ? 72 : (((c + y) % 7 == 0 && y > 12 && y < 30) ? 165 : 35));
+                    }
+                }
+                for (int y = capH - 95; y < capH; y++) {
+                    for (int c = 0; c < cols; c++) {
+                        dst[y * cols + c] = (byte)((y == capH - 95) ? 78 : (((c * 3 + y) % 9 == 0 && y > capH - 70 && y < capH - 45) ? 150 : 34));
+                    }
+                }
+                if (drawOv) {
+                    int yA = Math.Max(0, ovT);
+                    int yB = Math.Min(capH - 1, ovB);
+                    for (int y = yA; y <= yB; y++) {
+                        for (int c = 0; c < cols; c++) {
+                            dst[y * cols + c] = (byte)(((y * 3 + c * 5) % 6 == 0) ? 142 : bg);
+                        }
+                    }
+                }
+            };
+
+            _lumPrev = new byte[capH * cols];
+            _lumCurr = new byte[capH * cols];
+
+            int oScroll0 = 200;
+            int iScroll0 = 400; // initial localTop = 220 + (435 - 400) = 255
+            int nLocal0 = (subOuterTop - oScroll0) + (innerBoxTop - iScroll0);
+            renderNested(oScroll0, iScroll0, false, -1, -1, _lumPrev);
+            _prevCapH = capH;
+
+            _anchorAboveMicro = ExtractBestAnchor(_lumPrev, cols, capH, bg, Math.Max(44, nLocal0 - 52), nLocal0 - 3, 26, true, nLocal0);
+            _anchorBelowMicro = ExtractBestAnchor(_lumPrev, cols, capH, bg, nLocal0 + _boxHeight + 3, nLocal0 + _boxHeight + 52, 26, false, nLocal0);
+            _anchorAboveNear  = ExtractBestAnchor(_lumPrev, cols, capH, bg, Math.Max(44, nLocal0 - 190), nLocal0 - 42, 44, true, nLocal0);
+            _anchorAboveFar   = ExtractBestAnchor(_lumPrev, cols, capH, bg, Math.Max(44, nLocal0 - 440), nLocal0 - 180, 56, true, nLocal0);
+            _anchorBelowNear  = ExtractBestAnchor(_lumPrev, cols, capH, bg, nLocal0 + _boxHeight + 42, nLocal0 + _boxHeight + 190, 44, false, nLocal0);
+            _anchorBelowFar   = ExtractBestAnchor(_lumPrev, cols, capH, bg, nLocal0 + _boxHeight + 180, Math.Min(capH - 96, nLocal0 + _boxHeight + 440), 56, false, nLocal0);
+            _anchorSelf       = ExtractBestAnchor(_lumPrev, cols, capH, bg, nLocal0 + 6, nLocal0 + _boxHeight - 6, 56, false, nLocal0);
+
+            _lastLocalBoxTop = nLocal0;
+            _lastDy = 0;
+            _hasLastPos = true;
+            _lastFrameMatched = true;
+            _hasSubTop = false;
+            _hasSubBot = false;
+            _subTopLocal = 0;
+            _subBotLocal = capH;
+            _trackerActive = true;
+
+            // Step 6a: Scroll ONLY Level-2 sub-scroller by +45px while outer text [60..210] & [660..800] stays dead-still
+            int iScroll1 = iScroll0 + 45; // expected localTop = 210
+            int nLocal1 = (subOuterTop - oScroll0) + (innerBoxTop - iScroll1);
+            renderNested(oScroll0, iScroll1, true, nLocal0, nLocal0 + _boxHeight, _lumCurr);
+            var r6a = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, nLocal0 - 2, nLocal0 + _boxHeight + 2);
+            int exp6a = 34 + nLocal1;
+            if (r6a.Status != 4 || Math.Abs(r6a.BoxTop - exp6a) > 1) {
+                ResetTracker();
+                return string.Format("FAIL:step6a_nested_up_got_{0}_exp_{1}_st_{2}", r6a.BoxTop, exp6a, r6a.Status);
+            }
+            if (r6a.ViewportTop < (34 + 206) || r6a.ViewportBottom > (34 + 664)) {
+                ResetTracker();
+                return string.Format("FAIL:step6a_sub_viewport_vTop_{0}_vBot_{1}", r6a.ViewportTop, r6a.ViewportBottom);
+            }
+
+            // Step 6b: Scroll ONLY Level-2 sub-scroller by -95px downward while outer text remains stationary
+            int iScroll2 = iScroll1 - 95; // expected localTop = 305
+            int nLocal2 = (subOuterTop - oScroll0) + (innerBoxTop - iScroll2);
+            renderNested(oScroll0, iScroll2, true, nLocal1, nLocal1 + _boxHeight, _lumCurr);
+            var r6b = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, nLocal1 - 2, nLocal1 + _boxHeight + 2);
+            int exp6b = 34 + nLocal2;
+            if (r6b.Status != 4 || Math.Abs(r6b.BoxTop - exp6b) > 1) {
+                ResetTracker();
+                return string.Format("FAIL:step6b_nested_down_got_{0}_exp_{1}_st_{2}", r6b.BoxTop, exp6b, r6b.Status);
+            }
+
+            // Step 6c: Scroll ENTIRE outer page by +60px (co-translating Level-2 sub-scroller [220..650] -> [160..590])
+            int oScroll3 = oScroll0 + 60;
+            int nLocal3 = (subOuterTop - oScroll3) + (innerBoxTop - iScroll2); // 160 + 85 = 245
+            renderNested(oScroll3, iScroll2, true, nLocal2, nLocal2 + _boxHeight, _lumCurr);
+            var r6c = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, nLocal2 - 2, nLocal2 + _boxHeight + 2);
+            int exp6c = 34 + nLocal3;
+            ResetTracker();
+            if (r6c.Status != 4 || Math.Abs(r6c.BoxTop - exp6c) > 1) {
+                return string.Format("FAIL:step6c_outer_coscroll_got_{0}_exp_{1}_st_{2}", r6c.BoxTop, exp6c, r6c.Status);
+            }
+            if (r6c.ViewportTop > (34 + 172) || r6c.ViewportBottom > (34 + 605)) {
+                return string.Format("FAIL:step6c_coscroll_viewport_vTop_{0}_vBot_{1}", r6c.ViewportTop, r6c.ViewportBottom);
+            }
+
+            return "OK";
+        }
+
+        private static void PaintSyntheticGlyphLine(Bitmap bmp, int x0, int x1, int y0, int h, Color ink) {
+            using (SolidBrush br = new SolidBrush(ink)) {
+                using (Graphics g = Graphics.FromImage(bmp)) {
+                    for (int x = x0; x + 4 <= x1; x += 7) {
+                        g.FillRectangle(br, x, y0, 4, h);
+                    }
+                }
+            }
+        }
+
+        public static string SelfTestClassifier() {
+            Color bg = Color.FromArgb(40, 44, 53);
+            Color mutedHdr = Color.FromArgb(128, 134, 146);    // r - bgR = 88 (<= 128)
+            Color mutedBody = Color.FromArgb(142, 148, 162);   // r - bgR = 102 (<= 142)
+            Color semiBright = Color.FromArgb(190, 194, 202);  // r - bgR = 150 (> 142, < 158)
+            Color brightProse = Color.FromArgb(232, 236, 244); // r - bgR = 192 (>= 158)
+            Color guideCol = Color.FromArgb(56, 61, 74);       // diff = 16 + 17 + 21 = 54
+
+            using (Bitmap bmp = new Bitmap(820, 760, PixelFormat.Format24bppRgb)) {
+                using (Graphics g = Graphics.FromImage(bmp)) {
+                    g.Clear(bg);
+                    // 1. Short muted thought header at y=70..83, x=60..175
+                    PaintSyntheticGlyphLine(bmp, 60, 175, 70, 13, mutedHdr);
+                    // 2. Left 2px vertical guide bar at x=62..63, y=94..190
+                    using (SolidBrush gb = new SolidBrush(guideCol)) {
+                        g.FillRectangle(gb, 62, 94, 2, 98);
+                    }
+                    // 3. Indented muted thought body lines at x=78..560, y=96..162
+                    for (int row = 0; row < 4; row++) {
+                        PaintSyntheticGlyphLine(bmp, 78, 560 - row * 25, 96 + row * 22, 13, mutedBody);
+                    }
+                    // 4. Outdented bright reply prose below at x=60..610, y=220..300
+                    for (int row = 0; row < 4; row++) {
+                        PaintSyntheticGlyphLine(bmp, 60, 610 - row * 20, 220 + row * 24, 14, brightProse);
+                    }
+                    // 5. Flush-left semi-bright block (Found=true, LooksLikeThoughtBlock=false) at x=60..580, y=370..440
+                    for (int row = 0; row < 4; row++) {
+                        PaintSyntheticGlyphLine(bmp, 60, 580 - row * 15, 370 + row * 22, 13, semiBright);
+                    }
+                    // 6. Flush-left muted block with NO header, NO guide bar, NO outdent at x=60..560, y=500..570
+                    for (int row = 0; row < 4; row++) {
+                        PaintSyntheticGlyphLine(bmp, 60, 560 - row * 15, 500 + row * 22, 13, mutedBody);
+                    }
+                    // 7. Bottom composer text line near bottom y=690..735
+                    for (int row = 0; row < 3; row++) {
+                        PaintSyntheticGlyphLine(bmp, 78, 460, 690 + row * 20, 13, mutedBody);
+                    }
+                }
+
+                // Case A: Click inside thought block -> Found == true && LooksLikeThoughtBlock == true
+                var resThought = new ThoughtBoxResult { BgR = 40, BgG = 44, BgB = 53, DpiScaleX = 1.0, DpiScaleY = 1.0 };
+                AnalyzeCapturedBitmap(bmp, 0, 0, 220, 125, 1.0, false, resThought);
+                if (!resThought.Found || !resThought.LooksLikeThoughtBlock) {
+                    return string.Format("FAIL:thought_block_found_{0}_looks_{1}", resThought.Found, resThought.LooksLikeThoughtBlock);
+                }
+
+                // Case B1: Click on normal bright reply prose -> LooksLikeThoughtBlock == false
+                var resReply = new ThoughtBoxResult { BgR = 40, BgG = 44, BgB = 53, DpiScaleX = 1.0, DpiScaleY = 1.0 };
+                AnalyzeCapturedBitmap(bmp, 0, 0, 220, 248, 1.0, false, resReply);
+                if (resReply.LooksLikeThoughtBlock) {
+                    return "FAIL:bright_reply_should_be_false";
+                }
+
+                // Case B2: Click on flush-left semi-bright block -> Found == true && LooksLikeThoughtBlock == false
+                var resSemi = new ThoughtBoxResult { BgR = 40, BgG = 44, BgB = 53, DpiScaleX = 1.0, DpiScaleY = 1.0 };
+                AnalyzeCapturedBitmap(bmp, 0, 0, 220, 396, 1.0, false, resSemi);
+                if (!resSemi.Found || resSemi.LooksLikeThoughtBlock) {
+                    return string.Format("FAIL:semi_bright_found_{0}_looks_{1}", resSemi.Found, resSemi.LooksLikeThoughtBlock);
+                }
+
+                // Case B3: Click on flush-left muted block with zero structural cues -> Found == true && LooksLikeThoughtBlock == false
+                var resFlushMuted = new ThoughtBoxResult { BgR = 40, BgG = 44, BgB = 53, DpiScaleX = 1.0, DpiScaleY = 1.0 };
+                AnalyzeCapturedBitmap(bmp, 0, 0, 220, 526, 1.0, false, resFlushMuted);
+                if (!resFlushMuted.Found || resFlushMuted.LooksLikeThoughtBlock) {
+                    return string.Format("FAIL:flush_muted_found_{0}_looks_{1}", resFlushMuted.Found, resFlushMuted.LooksLikeThoughtBlock);
+                }
+
+                // Case C: Click inside bottom composer zone -> LooksLikeThoughtBlock == false
+                var resComp = new ThoughtBoxResult { BgR = 40, BgG = 44, BgB = 53, DpiScaleX = 1.0, DpiScaleY = 1.0 };
+                AnalyzeCapturedBitmap(bmp, 0, 0, 220, 712, 1.0, true, resComp);
+                if (resComp.LooksLikeThoughtBlock) {
+                    return "FAIL:composer_zone_should_be_false";
+                }
+            }
             return "OK";
         }
     }
@@ -1663,51 +2535,62 @@ $xaml = @'
     </Style>
   </Window.Resources>
 
-  <Border Name="RootBorder" CornerRadius="4" Background="#282C35" BorderBrush="Transparent" BorderThickness="1" Padding="4,2,6,2">
-    <Grid>
-      <Grid.RowDefinitions>
-        <RowDefinition Height="Auto"/>
-        <RowDefinition Height="*"/>
-      </Grid.RowDefinitions>
-
-      <!-- Native-style "已思考（語言）" Header Row (no misleading dropdown arrow on left; clickable Globe language picker on right) -->
-      <Border Name="HeaderBar" Grid.Row="0" Background="Transparent" Padding="2,1,2,5">
-        <DockPanel LastChildFill="False">
-          <StackPanel Name="TitleGroup" Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
-            <TextBlock Name="HeaderTitle" Text="已思考（繁體中文）" Foreground="#7E8492" FontSize="14.5" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
-            <TextBlock Name="StatusSubText" Text="" Foreground="#666D7A" FontSize="12" Margin="8,1,0,0" VerticalAlignment="Center" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
-          </StackPanel>
-
-          <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
-            <Button Name="BtnFontDown" Content="A-" ToolTip="縮小字體 (Ctrl+滾輪)" Padding="5,1" Margin="0,0,1,0" FontSize="11.5" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
-            <Button Name="BtnFontUp" Content="A+" ToolTip="放大字體 (Ctrl+滾輪)" Padding="5,1" Margin="0,0,4,0" FontSize="11.5" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
-            <Button Name="BtnOrig" Content="原文" ToolTip="顯示／隱藏原文對照" Padding="6,1" Margin="0,0,2,0" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
-            <Button Name="BtnCopy" Content="複製" ToolTip="複製譯文" Padding="6,1" Margin="0,0,2,0" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
-            <Button Name="BtnPin" Content="釘選" ToolTip="釘選固定於畫面（不隨外層對話捲動）" Padding="6,1" Margin="0,0,2,0" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
-            <Button Name="BtnLang" ToolTip="選擇翻譯語言" Padding="5,2" Margin="0,0,2,0" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand">
-              <Canvas Width="14" Height="14" VerticalAlignment="Center" HorizontalAlignment="Center">
-                <Ellipse Canvas.Left="1" Canvas.Top="1" Width="12" Height="12" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3"/>
-                <Ellipse Canvas.Left="4.1" Canvas.Top="1" Width="5.8" Height="12" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.15"/>
-                <Line X1="1.3" Y1="7" X2="12.7" Y2="7" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.15"/>
-              </Canvas>
-            </Button>
-            <Button Name="BtnClose" Content="✕" ToolTip="關閉 (Esc)" Padding="5,1" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
-          </StackPanel>
-        </DockPanel>
-      </Border>
-
-      <Popup Name="LangPopup" PlacementTarget="{Binding ElementName=BtnLang}" Placement="Bottom" HorizontalOffset="-184" VerticalOffset="4" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
-        <Border Name="LangPopupBorder" Width="218" MaxHeight="268" Background="#1F232B" BorderBrush="#3B414E" BorderThickness="1" CornerRadius="7" Padding="4">
-          <ScrollViewer Name="LangScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel Name="LangItemsPanel"/>
+  <Grid Name="OuterOverlayGrid">
+    <!-- 1. Pinned-only fallback original underlay (Collapsed during live in-place X-ray tracking so real native English thought shows through) -->
+    <Border Name="PinnedOrigUnderlay" Visibility="Collapsed" CornerRadius="4" Background="#232730" BorderBrush="#3B414E" BorderThickness="1" Padding="4,2,6,2">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <Border Grid.Row="0" Background="Transparent" Padding="2,1,2,5">
+          <TextBlock Name="PinnedOrigHeader" Text="Original" Foreground="#666D7A" FontSize="13.5" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+        </Border>
+        <Border Name="PinnedOrigGuide" Grid.Row="1" Margin="10,0,0,2" BorderBrush="#3B414E" BorderThickness="2,0,0,0">
+          <ScrollViewer Name="PinnedOrigScroller" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" Padding="15,1,10,2">
+            <TextBlock Name="PinnedOrigText"
+                       Foreground="#7D8492"
+                       FontSize="14.5"
+                       LineHeight="25.5"
+                       LineStackingStrategy="BlockLineHeight"
+                       FontFamily="Segoe UI, Consolas, Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic"
+                       TextWrapping="Wrap"/>
           </ScrollViewer>
         </Border>
-      </Popup>
+      </Grid>
+    </Border>
 
-      <!-- Clearly indented Thought Body with left vertical guide bar & softer muted grey tone -->
-      <Border Name="IndentGuide" Grid.Row="1" Margin="10,0,0,2" BorderBrush="#3B414E" BorderThickness="2,0,0,0">
-        <ScrollViewer Name="BodyScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="15,1,10,2">
-          <StackPanel>
+    <!-- 2. Main Translated Chameleon Card -->
+    <Border Name="RootBorder" CornerRadius="4" Background="#282C35" BorderBrush="Transparent" BorderThickness="1" Padding="4,2,6,2">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Native-style "已思考（語言）" Header Row (right margin reserves space for unclipped FloatingToolbarBorder) -->
+        <Border Name="HeaderBar" Grid.Row="0" Background="Transparent" Margin="0,0,224,0" Padding="2,1,2,5">
+          <DockPanel LastChildFill="False">
+            <StackPanel Name="TitleGroup" Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
+              <TextBlock Name="HeaderTitle" Text="已思考（繁體中文）" Foreground="#7E8492" FontSize="14.5" VerticalAlignment="Center" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+              <Border Name="StatusPillBorder" Visibility="Collapsed" CornerRadius="9" Padding="7,1,8,1" Margin="8,0,0,0" VerticalAlignment="Center" Background="#172A46" BorderBrush="#2A4D80" BorderThickness="1">
+                <TextBlock Name="StatusPillText" Text="" MaxWidth="250" TextTrimming="CharacterEllipsis" Foreground="#7AB4FF" FontSize="11" VerticalAlignment="Center" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+              </Border>
+            </StackPanel>
+          </DockPanel>
+        </Border>
+
+        <Popup Name="LangPopup" PlacementTarget="{Binding ElementName=BtnLang}" Placement="Bottom" HorizontalOffset="-184" VerticalOffset="4" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+          <Border Name="LangPopupBorder" Width="218" MaxHeight="268" Background="#1F232B" BorderBrush="#3B414E" BorderThickness="1" CornerRadius="7" Padding="4">
+            <ScrollViewer Name="LangScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel Name="LangItemsPanel"/>
+            </ScrollViewer>
+          </Border>
+        </Popup>
+
+        <!-- Clearly indented Thought Body with left vertical guide bar & softer muted grey tone -->
+        <Border Name="IndentGuide" Grid.Row="1" Margin="10,0,0,2" BorderBrush="#3B414E" BorderThickness="2,0,0,0">
+          <ScrollViewer Name="BodyScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="15,1,10,2">
             <TextBlock Name="TranslatedBlock"
                        Foreground="#8E94A2"
                        FontSize="15.5"
@@ -1715,22 +2598,55 @@ $xaml = @'
                        LineStackingStrategy="BlockLineHeight"
                        FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"
                        TextWrapping="Wrap"/>
-            <Border Name="OrigBorder" Visibility="Collapsed" Margin="0,10,0,2" Padding="9,7" Background="#20242C" CornerRadius="5" BorderBrush="#333946" BorderThickness="1">
-              <TextBox Name="OriginalBox"
-                       IsReadOnly="True"
-                       BorderThickness="0"
-                       Background="Transparent"
-                       Foreground="#7D8492"
-                       FontSize="13"
-                       FontFamily="Consolas, Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Segoe UI"
-                       TextWrapping="Wrap"
-                       AcceptsReturn="True"/>
-            </Border>
-          </StackPanel>
-        </ScrollViewer>
+          </ScrollViewer>
+        </Border>
+      </Grid>
+    </Border>
+
+    <!-- 3. Before/After X-Ray Split-Wipe Aurora Slider Overlay (full 0%..100% horizontal wipe range) -->
+    <Canvas Name="SplitSliderCanvas" Visibility="Collapsed" IsHitTestVisible="True">
+      <Border Name="SplitLine" Width="2" Height="250" IsHitTestVisible="False">
+        <Border.Background>
+          <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+            <GradientStop Color="#4CC2FF" Offset="0.0"/>
+            <GradientStop Color="#8B7CFF" Offset="0.52"/>
+            <GradientStop Color="#E879C0" Offset="1.0"/>
+          </LinearGradientBrush>
+        </Border.Background>
       </Border>
-    </Grid>
-  </Border>
+      <Grid Name="SplitGrip" Width="26" Height="250" Background="#01000000" Cursor="SizeWE" ToolTip="左右拖曳分隔線，直接透視對照底下原生英文原文">
+        <Border Name="SplitHandlePill" Width="26" Height="26" CornerRadius="13" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,95,0,0" BorderBrush="#FFFFFF" BorderThickness="1.5" IsHitTestVisible="False">
+          <Border.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+              <GradientStop Color="#5E9BFF" Offset="0.0"/>
+              <GradientStop Color="#8B7CFF" Offset="0.55"/>
+              <GradientStop Color="#C978D6" Offset="1.0"/>
+            </LinearGradientBrush>
+          </Border.Background>
+          <TextBlock Text="↔" Foreground="#FFFFFF" FontSize="12.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/>
+        </Border>
+      </Grid>
+    </Canvas>
+
+    <!-- 4. Floating Top-Right Toolbar (never horizontally clipped by splitXDip so A-..✕ stay 100% visible & clickable across 0%..100% wipe) -->
+    <Border Name="FloatingToolbarBorder" HorizontalAlignment="Right" VerticalAlignment="Top" CornerRadius="4" Background="#282C35" Margin="1,1,1,0" Padding="5,2,7,4">
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Button Name="BtnFontDown" Content="A-" FocusVisualStyle="{x:Null}" ToolTip="縮小字體 (Ctrl+滾輪)" Padding="5,1" Margin="0,0,1,0" FontSize="11.5" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+        <Button Name="BtnFontUp" Content="A+" FocusVisualStyle="{x:Null}" ToolTip="放大字體 (Ctrl+滾輪)" Padding="5,1" Margin="0,0,4,0" FontSize="11.5" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+        <Button Name="BtnOrig" Content="原文" FocusVisualStyle="{x:Null}" ToolTip="顯示／隱藏原文對照" Padding="6,1" Margin="0,0,2,0" FontSize="12" Foreground="#7AB4FF" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+        <Button Name="BtnCopy" Content="複製" FocusVisualStyle="{x:Null}" ToolTip="複製譯文" Padding="6,1" Margin="0,0,2,0" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+        <Button Name="BtnPin" Content="釘選" FocusVisualStyle="{x:Null}" ToolTip="釘選固定於畫面（不隨外層對話捲動）" Padding="6,1" Margin="0,0,2,0" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand" FontFamily="Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI"/>
+        <Button Name="BtnLang" FocusVisualStyle="{x:Null}" ToolTip="選擇翻譯語言" Padding="5,2" Margin="0,0,2,0" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand">
+          <Canvas Width="14" Height="14" VerticalAlignment="Center" HorizontalAlignment="Center">
+            <Ellipse Canvas.Left="1" Canvas.Top="1" Width="12" Height="12" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3"/>
+            <Ellipse Canvas.Left="4.1" Canvas.Top="1" Width="5.8" Height="12" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.15"/>
+            <Line X1="1.3" Y1="7" X2="12.7" Y2="7" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.15"/>
+          </Canvas>
+        </Button>
+        <Button Name="BtnClose" Content="✕" FocusVisualStyle="{x:Null}" ToolTip="關閉 (Esc)" Padding="5,1" FontSize="12" Foreground="#666D7A" Background="Transparent" BorderThickness="0" Cursor="Hand"/>
+      </StackPanel>
+    </Border>
+  </Grid>
 </Window>
 '@
 
@@ -1748,34 +2664,60 @@ if (-not $script:isHeadless) {
     } catch {}
 }
 
-$script:rootBorder      = $script:window.FindName('RootBorder')
-$script:headerBar       = $script:window.FindName('HeaderBar')
-$script:titleGroup      = $script:window.FindName('TitleGroup')
-$script:headerTitle     = $script:window.FindName('HeaderTitle')
-$script:statusSubText   = $script:window.FindName('StatusSubText')
-$script:indentGuide     = $script:window.FindName('IndentGuide')
-$script:bodyScroller    = $script:window.FindName('BodyScroller')
-$script:translatedBlock = $script:window.FindName('TranslatedBlock')
-$script:origBorder      = $script:window.FindName('OrigBorder')
-$script:originalBox     = $script:window.FindName('OriginalBox')
-$script:btnFontDown     = $script:window.FindName('BtnFontDown')
-$script:btnFontUp       = $script:window.FindName('BtnFontUp')
-$script:btnOrig         = $script:window.FindName('BtnOrig')
-$script:btnCopy         = $script:window.FindName('BtnCopy')
-$script:btnPin          = $script:window.FindName('BtnPin')
-$script:btnLang         = $script:window.FindName('BtnLang')
-$script:btnClose        = $script:window.FindName('BtnClose')
-$script:langPopup       = $script:window.FindName('LangPopup')
-$script:langPopupBorder = $script:window.FindName('LangPopupBorder')
-$script:langScroller    = $script:window.FindName('LangScroller')
-$script:langItemsPanel  = $script:window.FindName('LangItemsPanel')
+$script:outerOverlayGrid   = $script:window.FindName('OuterOverlayGrid')
+$script:pinnedOrigUnderlay = $script:window.FindName('PinnedOrigUnderlay')
+$script:pinnedOrigHeader   = $script:window.FindName('PinnedOrigHeader')
+$script:pinnedOrigGuide    = $script:window.FindName('PinnedOrigGuide')
+$script:pinnedOrigScroller = $script:window.FindName('PinnedOrigScroller')
+$script:pinnedOrigText     = $script:window.FindName('PinnedOrigText')
+$script:rootBorder         = $script:window.FindName('RootBorder')
+$script:headerBar          = $script:window.FindName('HeaderBar')
+$script:titleGroup         = $script:window.FindName('TitleGroup')
+$script:headerTitle        = $script:window.FindName('HeaderTitle')
+$script:statusPillBorder   = $script:window.FindName('StatusPillBorder')
+$script:statusPillText     = $script:window.FindName('StatusPillText')
+$script:indentGuide        = $script:window.FindName('IndentGuide')
+$script:bodyScroller       = $script:window.FindName('BodyScroller')
+$script:translatedBlock    = $script:window.FindName('TranslatedBlock')
+$script:btnFontDown        = $script:window.FindName('BtnFontDown')
+$script:btnFontUp          = $script:window.FindName('BtnFontUp')
+$script:btnOrig            = $script:window.FindName('BtnOrig')
+$script:btnCopy            = $script:window.FindName('BtnCopy')
+$script:btnPin             = $script:window.FindName('BtnPin')
+$script:btnLang            = $script:window.FindName('BtnLang')
+$script:btnClose           = $script:window.FindName('BtnClose')
+$script:langPopup          = $script:window.FindName('LangPopup')
+$script:langPopupBorder    = $script:window.FindName('LangPopupBorder')
+$script:langScroller       = $script:window.FindName('LangScroller')
+$script:langItemsPanel     = $script:window.FindName('LangItemsPanel')
+$script:splitSliderCanvas     = $script:window.FindName('SplitSliderCanvas')
+$script:splitGrip             = $script:window.FindName('SplitGrip')
+$script:splitLine             = $script:window.FindName('SplitLine')
+$script:splitHandlePill       = $script:window.FindName('SplitHandlePill')
+$script:floatingToolbarBorder = $script:window.FindName('FloatingToolbarBorder')
 
 $script:brushConv = [System.Windows.Media.BrushConverter]::new()
 $script:uiFontFamily = [System.Windows.Media.FontFamily]::new('Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Microsoft YaHei UI, Leelawadee UI, Segoe UI')
 $script:isPinned = $false
-$script:showOrig = $false
+$script:rawOriginalText = ''
+$script:splitMode = $true
+$script:splitRatio = 0.0
+$script:isDraggingSplit = $false
+$script:lastSplitClickMs = 0
+$script:hasVerticalClip = $false
+$script:curClipTopDip = 0.0
+$script:curClipHeightDip = 0.0
+$script:pillKind = 'none'
+$script:pillLabel = ''
+$script:pillTip = ''
 $script:isDarkTheme = $true
 $script:fontSize = 15.5
+$script:lblSearching = '比對中…'
+$script:lblSearchingBody = '正在本機比對思維鏈紀錄…'
+$script:lblUnmatched = '此段思考尚在生成中或尚未寫入本機紀錄，請待思考完成後再複製。'
+$script:lblPillUnmatched = '⏳ 思維鏈尚在寫入中'
+$script:lblPillApiError = '⚠ 翻譯伺服器連線失敗'
+$script:lblPillFallback = '⚠ API 異常 · 已改用備援'
 $script:lblTranslating = '翻譯中…'
 $script:lblCopy = '複製'
 $script:lblCopied = '已複製'
@@ -1802,6 +2744,8 @@ function script:Set-BodyFontSize([double]$newSize, [bool]$persist = $true) {
     $script:fontSize = $clamped
     $script:translatedBlock.FontSize = $clamped
     $script:translatedBlock.LineHeight = [Math]::Round($clamped * 1.7, 1)
+    $script:pinnedOrigText.FontSize = [Math]::Max(11.5, $clamped - 0.5)
+    $script:pinnedOrigText.LineHeight = [Math]::Round([Math]::Max(11.5, $clamped - 0.5) * 1.7, 1)
     $script:headerTitle.FontSize = [Math]::Max(12.0, $clamped - 1.0)
     if ($persist -and (-not $script:isHeadless)) {
         try {
@@ -1832,10 +2776,64 @@ $script:offscreenSinceMs = 0
 $script:lostFrames = 0
 $script:lastMotionMs = 0
 $script:lastHousekeepMs = 0
+$script:lastClipCheckMs = 0
+$script:autoHideAtMs = 0
 $script:curPhysLeft = 0
 $script:curPhysTop = 0
 $script:curPhysW = 0
 $script:curPhysH = 0
+
+function script:Refresh-StatusPillStyle {
+    if (($script:pillKind -eq 'none') -or (-not $script:pillLabel)) {
+        $script:statusPillBorder.Visibility = [System.Windows.Visibility]::Collapsed
+        $script:statusPillText.Text = ''
+        $script:statusPillBorder.ToolTip = $null
+        return
+    }
+
+    $script:statusPillText.Text = $script:pillLabel
+    $script:statusPillBorder.ToolTip = if ($script:pillTip) { $script:pillTip } else { $null }
+
+    if ($script:pillKind -eq 'error') {
+        if ($script:isDarkTheme) {
+            $script:statusPillBorder.Background  = script:Brush-Of '#3A1B20'
+            $script:statusPillBorder.BorderBrush = script:Brush-Of '#74303A'
+            $script:statusPillText.Foreground    = script:Brush-Of '#F8818D'
+        } else {
+            $script:statusPillBorder.Background  = script:Brush-Of '#FEE2E2'
+            $script:statusPillBorder.BorderBrush = script:Brush-Of '#F87171'
+            $script:statusPillText.Foreground    = script:Brush-Of '#B91C1C'
+        }
+    } elseif ($script:pillKind -eq 'warn') {
+        if ($script:isDarkTheme) {
+            $script:statusPillBorder.Background  = script:Brush-Of '#352814'
+            $script:statusPillBorder.BorderBrush = script:Brush-Of '#6B4F1D'
+            $script:statusPillText.Foreground    = script:Brush-Of '#F4BF64'
+        } else {
+            $script:statusPillBorder.Background  = script:Brush-Of '#FEF3C7'
+            $script:statusPillBorder.BorderBrush = script:Brush-Of '#F59E0B'
+            $script:statusPillText.Foreground    = script:Brush-Of '#B45309'
+        }
+    } else {
+        if ($script:isDarkTheme) {
+            $script:statusPillBorder.Background  = script:Brush-Of '#172A46'
+            $script:statusPillBorder.BorderBrush = script:Brush-Of '#2A4D80'
+            $script:statusPillText.Foreground    = script:Brush-Of '#7AB4FF'
+        } else {
+            $script:statusPillBorder.Background  = script:Brush-Of '#E6F0FD'
+            $script:statusPillBorder.BorderBrush = script:Brush-Of '#B4D2F8'
+            $script:statusPillText.Foreground    = script:Brush-Of '#0B6BCB'
+        }
+    }
+    $script:statusPillBorder.Visibility = [System.Windows.Visibility]::Visible
+}
+
+function script:Set-StatusPill([string]$kind, [string]$label = '', [string]$tip = '') {
+    $script:pillKind = if ($kind) { $kind } else { 'none' }
+    $script:pillLabel = $label
+    $script:pillTip = $tip
+    script:Refresh-StatusPillStyle
+}
 
 function script:Apply-ChameleonColors([int]$r, [int]$g, [int]$b) {
     $bgHex = ('#{0:X2}{1:X2}{2:X2}' -f $r, $g, $b)
@@ -1848,14 +2846,17 @@ function script:Apply-ChameleonColors([int]$r, [int]$g, [int]$b) {
         $bb = [Math]::Min(255, $b + 21)
         $guideHex = ('#{0:X2}{1:X2}{2:X2}' -f $br, $bg2, $bb)
         $script:rootBorder.Background = script:Brush-Of $bgHex
+        $script:floatingToolbarBorder.Background = script:Brush-Of $bgHex
         $script:rootBorder.BorderBrush = if ($script:isPinned) { script:Brush-Of $guideHex } else { [System.Windows.Media.Brushes]::Transparent }
         $script:indentGuide.BorderBrush = script:Brush-Of $guideHex
         $script:translatedBlock.Foreground = script:Brush-Of '#8E94A2'
         $script:headerTitle.Foreground = script:Brush-Of '#7E8492'
-        $script:statusSubText.Foreground = script:Brush-Of '#666D7A'
-        $script:origBorder.Background = script:Brush-Of ('#{0:X2}{1:X2}{2:X2}' -f [Math]::Max(0, $r - 7), [Math]::Max(0, $g - 7), [Math]::Max(0, $b - 7))
-        $script:origBorder.BorderBrush = script:Brush-Of $guideHex
-        $script:originalBox.Foreground = script:Brush-Of '#7D8492'
+        $underlayBgHex = ('#{0:X2}{1:X2}{2:X2}' -f [Math]::Max(0, $r - 6), [Math]::Max(0, $g - 6), [Math]::Max(0, $b - 6))
+        $script:pinnedOrigUnderlay.Background = script:Brush-Of $underlayBgHex
+        $script:pinnedOrigUnderlay.BorderBrush = script:Brush-Of $guideHex
+        $script:pinnedOrigGuide.BorderBrush = script:Brush-Of $guideHex
+        $script:pinnedOrigHeader.Foreground = script:Brush-Of '#666D7A'
+        $script:pinnedOrigText.Foreground = script:Brush-Of '#7D8492'
         $script:langPopupBorder.Background = script:Brush-Of ('#{0:X2}{1:X2}{2:X2}' -f [Math]::Max(0, $r - 9), [Math]::Max(0, $g - 9), [Math]::Max(0, $b - 9))
         $script:langPopupBorder.BorderBrush = script:Brush-Of $guideHex
     } else {
@@ -1864,17 +2865,21 @@ function script:Apply-ChameleonColors([int]$r, [int]$g, [int]$b) {
         $bb = [Math]::Max(0, $b - 24)
         $guideHex = ('#{0:X2}{1:X2}{2:X2}' -f $br, $bg2, $bb)
         $script:rootBorder.Background = script:Brush-Of $bgHex
+        $script:floatingToolbarBorder.Background = script:Brush-Of $bgHex
         $script:rootBorder.BorderBrush = if ($script:isPinned) { script:Brush-Of $guideHex } else { [System.Windows.Media.Brushes]::Transparent }
         $script:indentGuide.BorderBrush = script:Brush-Of $guideHex
         $script:translatedBlock.Foreground = script:Brush-Of '#6B7380'
         $script:headerTitle.Foreground = script:Brush-Of '#767E8B'
-        $script:statusSubText.Foreground = script:Brush-Of '#858D99'
-        $script:origBorder.Background = script:Brush-Of ('#{0:X2}{1:X2}{2:X2}' -f [Math]::Max(0, $r - 8), [Math]::Max(0, $g - 8), [Math]::Max(0, $b - 8))
-        $script:origBorder.BorderBrush = script:Brush-Of $guideHex
-        $script:originalBox.Foreground = script:Brush-Of '#6E7682'
+        $underlayBgHex = ('#{0:X2}{1:X2}{2:X2}' -f [Math]::Max(0, $r - 7), [Math]::Max(0, $g - 7), [Math]::Max(0, $b - 7))
+        $script:pinnedOrigUnderlay.Background = script:Brush-Of $underlayBgHex
+        $script:pinnedOrigUnderlay.BorderBrush = script:Brush-Of $guideHex
+        $script:pinnedOrigGuide.BorderBrush = script:Brush-Of $guideHex
+        $script:pinnedOrigHeader.Foreground = script:Brush-Of '#858D99'
+        $script:pinnedOrigText.Foreground = script:Brush-Of '#6E7682'
         $script:langPopupBorder.Background = script:Brush-Of '#FFFFFF'
         $script:langPopupBorder.BorderBrush = script:Brush-Of $guideHex
     }
+    script:Refresh-StatusPillStyle
 }
 
 function script:Emit-Json($obj) {
@@ -1883,30 +2888,158 @@ function script:Emit-Json($obj) {
     [Console]::Out.Flush()
 }
 
+function script:Clamp-SplitRatio([double]$ratio, [double]$winWDip = 780.0) {
+    return [Math]::Max(0.0, [Math]::Min(1.0, $ratio))
+}
+
+function script:Update-OverlayClip {
+    $winWDip = if ($script:window.Width -gt 40) { [double]$script:window.Width } else { 780.0 }
+    $winHDip = if ($script:window.Height -gt 30) { [double]$script:window.Height } else { 250.0 }
+
+    $useVClip = ($script:hasVerticalClip -and (-not $script:isPinned))
+    $cTopDip = if ($useVClip) { [Math]::Max(0.0, $script:curClipTopDip) } else { 0.0 }
+    $cHeightDip = if ($useVClip) { [Math]::Max(0.0, $script:curClipHeightDip) } else { $winHDip }
+
+    # Floating top-right toolbar is ONLY clipped vertically by chat viewport, NEVER horizontally by splitXDip
+    if ($useVClip) {
+        $tbClipTop = [Math]::Max(0.0, $cTopDip - 1.0)
+        $script:floatingToolbarBorder.Clip = [System.Windows.Media.RectangleGeometry]::new(
+            [System.Windows.Rect]::new(0.0, $tbClipTop, ($winWDip + 4.0), $cHeightDip)
+        )
+    } else {
+        if ($null -ne $script:floatingToolbarBorder.Clip) {
+            $script:floatingToolbarBorder.Clip = $null
+        }
+    }
+
+    if (-not $script:splitMode) {
+        $script:splitSliderCanvas.Visibility = [System.Windows.Visibility]::Collapsed
+        $script:splitSliderCanvas.Clip = $null
+        $script:pinnedOrigUnderlay.Visibility = [System.Windows.Visibility]::Collapsed
+        $script:pinnedOrigUnderlay.Clip = $null
+
+        if (-not $useVClip) {
+            if ($null -ne $script:rootBorder.Clip) {
+                $script:rootBorder.Clip = $null
+            }
+        } else {
+            $script:rootBorder.Clip = [System.Windows.Media.RectangleGeometry]::new(
+                [System.Windows.Rect]::new(0.0, $cTopDip, ($winWDip + 4.0), $cHeightDip)
+            )
+        }
+        return
+    }
+
+    $clampedRatio = script:Clamp-SplitRatio $script:splitRatio $winWDip
+    $script:splitRatio = $clampedRatio
+    $splitXDip = [Math]::Round($winWDip * $clampedRatio, 2)
+    $rightWidthDip = [Math]::Max(0.0, $winWDip - $splitXDip)
+
+    $script:rootBorder.Clip = [System.Windows.Media.RectangleGeometry]::new(
+        [System.Windows.Rect]::new($splitXDip, $cTopDip, $rightWidthDip, $cHeightDip)
+    )
+
+    $showPinnedUnderlay = ($script:isPinned -or (-not $script:isTracking))
+    if ($showPinnedUnderlay) {
+        $script:pinnedOrigUnderlay.Visibility = [System.Windows.Visibility]::Visible
+        $script:pinnedOrigUnderlay.Clip = [System.Windows.Media.RectangleGeometry]::new(
+            [System.Windows.Rect]::new(0.0, $cTopDip, [Math]::Max(0.0, $splitXDip), $cHeightDip)
+        )
+    } else {
+        $script:pinnedOrigUnderlay.Visibility = [System.Windows.Visibility]::Collapsed
+        $script:pinnedOrigUnderlay.Clip = $null
+    }
+
+    $script:splitSliderCanvas.Visibility = [System.Windows.Visibility]::Visible
+    if ($useVClip) {
+        $script:splitSliderCanvas.Clip = [System.Windows.Media.RectangleGeometry]::new(
+            [System.Windows.Rect]::new(0.0, $cTopDip, ($winWDip + 4.0), $cHeightDip)
+        )
+    } else {
+        $script:splitSliderCanvas.Clip = $null
+    }
+
+    $lineLeft = [Math]::Max(0.0, [Math]::Min(($winWDip - 2.0), ($splitXDip - 1.0)))
+    $thumbLeft = [Math]::Max(0.0, [Math]::Min(($winWDip - 26.0), ($splitXDip - 13.0)))
+
+    [System.Windows.Controls.Canvas]::SetLeft($script:splitLine, $lineLeft)
+    [System.Windows.Controls.Canvas]::SetTop($script:splitLine, 0.0)
+    $script:splitLine.Height = $winHDip
+
+    [System.Windows.Controls.Canvas]::SetLeft($script:splitGrip, $thumbLeft)
+    [System.Windows.Controls.Canvas]::SetTop($script:splitGrip, 0.0)
+    $script:splitGrip.Height = $winHDip
+
+    $visCenterY = $cTopDip + ($cHeightDip * 0.52)
+    $pillTop = $visCenterY - 13.0
+    $minPillTop = [Math]::Min(15.0, [Math]::Max(2.0, ($winHDip - 26.0) * 0.5))
+    $maxPillTop = [Math]::Max($minPillTop, $winHDip - 26.0 - 15.0)
+    $pillTop = [Math]::Max($minPillTop, [Math]::Min($maxPillTop, $pillTop))
+    $script:splitHandlePill.Margin = [System.Windows.Thickness]::new(0.0, $pillTop, 0.0, 0.0)
+}
+
+function script:Set-SplitMode([bool]$enable) {
+    $script:splitMode = $enable
+    if (-not $enable) {
+        $script:isDraggingSplit = $false
+        try { $script:splitGrip.ReleaseMouseCapture() } catch {}
+    }
+    $script:btnOrig.Foreground = if ($script:splitMode) { script:Brush-Of '#7AB4FF' } else { script:Brush-Of '#666D7A' }
+    script:Update-OverlayClip
+}
+
+function script:Sync-TimerInterval([long]$nowMs) {
+    if ($null -eq $script:timer) { return }
+    if ($script:isHeadless) {
+        if ($script:timer.Interval.TotalMilliseconds -ne 35) {
+            $script:timer.Interval = [TimeSpan]::FromMilliseconds(35)
+        }
+        return
+    }
+    $isVis = ($script:window.Visibility -eq [System.Windows.Visibility]::Visible)
+    $activeOverlay = ($isVis -or ($script:isTracking -and $script:isOffscreen))
+    if ($activeOverlay -and [Win32.NativeClipPopup]::IsAntigravityForeground($PID)) {
+        $targetMs = if ((($nowMs - $script:lastMotionMs) -lt 900) -or $script:isDraggingSplit) { 8 } else { 16 }
+        if ($script:timer.Interval.TotalMilliseconds -ne $targetMs) {
+            $script:timer.Interval = [TimeSpan]::FromMilliseconds($targetMs)
+        }
+    } else {
+        if ($script:timer.Interval.TotalMilliseconds -ne 40) {
+            $script:timer.Interval = [TimeSpan]::FromMilliseconds(40)
+        }
+    }
+}
+
 function script:Dismiss-Overlay {
+    $script:autoHideAtMs = 0
     if ($null -ne $script:langPopup -and $script:langPopup.IsOpen) {
         $script:langPopup.IsOpen = $false
     }
     $script:isTracking = $false
     $script:isOffscreen = $false
     $script:lostFrames = 0
-    $script:rootBorder.Clip = $null
+    $script:hasVerticalClip = $false
+    script:Set-StatusPill 'none' '' ''
+    script:Set-SplitMode $false
     [Win32.NativeClipPopup]::ResetTracker()
     if ($script:window.Visibility -eq [System.Windows.Visibility]::Visible) {
         $script:window.Hide()
     }
-    if ($null -ne $script:timer -and $script:timer.Interval.TotalMilliseconds -lt 42) {
-        $script:timer.Interval = [TimeSpan]::FromMilliseconds(45)
+    if ($null -ne $script:timer -and $script:timer.Interval.TotalMilliseconds -ne 40) {
+        $script:timer.Interval = [TimeSpan]::FromMilliseconds(40)
     }
 }
 
 function script:Set-Pinned([bool]$pin) {
     $script:isPinned = $pin
     if ($script:isPinned) {
+        $script:autoHideAtMs = 0
+        $script:hasVerticalClip = $false
+        $script:pinnedOrigText.Text = $script:rawOriginalText
         $script:btnPin.Content = $script:lblPinned
         $script:btnPin.Foreground = script:Brush-Of '#7AB4FF'
         $script:rootBorder.BorderBrush = $script:indentGuide.BorderBrush
-        $script:rootBorder.Clip = $null
+        script:Update-OverlayClip
     } else {
         $script:btnPin.Content = $script:lblPin
         $script:btnPin.Foreground = script:Brush-Of '#666D7A'
@@ -1915,9 +3048,10 @@ function script:Set-Pinned([bool]$pin) {
             $script:isTracking = $true
             $script:lastMotionMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             if ($null -ne $script:timer) {
-                $script:timer.Interval = [TimeSpan]::FromMilliseconds(15)
+                $script:timer.Interval = [TimeSpan]::FromMilliseconds(8)
             }
         }
+        script:Update-OverlayClip
     }
 }
 
@@ -1931,8 +3065,18 @@ function script:Apply-UiStrings($ui, $targetLang = $null, $languages = $null) {
     if ($null -eq $ui) { return }
     if ($ui.headerTitle)      { $script:headerTitle.Text    = [string]$ui.headerTitle }
     if ($ui.followAgLabel)    { $script:lblFollowAg         = [string]$ui.followAgLabel }
+    if ($ui.searchingShort)   { $script:lblSearching        = [string]$ui.searchingShort }
+    if ($ui.searchingBody)    { $script:lblSearchingBody    = [string]$ui.searchingBody }
+    if ($ui.unmatchedBody)    { $script:lblUnmatched        = [string]$ui.unmatchedBody }
+    if ($ui.pillUnmatched)    { $script:lblPillUnmatched    = [string]$ui.pillUnmatched }
+    if ($ui.pillApiError)     { $script:lblPillApiError     = [string]$ui.pillApiError }
+    if ($ui.pillFallback)     { $script:lblPillFallback     = [string]$ui.pillFallback }
+    if ($ui.tipSplitSlider)   { $script:splitGrip.ToolTip   = [string]$ui.tipSplitSlider }
     if ($ui.translatingShort) { $script:lblTranslating      = [string]$ui.translatingShort }
-    if ($ui.btnOrig)          { $script:btnOrig.Content     = [string]$ui.btnOrig }
+    if ($ui.btnOrig)          {
+        $script:btnOrig.Content  = [string]$ui.btnOrig
+        $script:pinnedOrigHeader.Text = [string]$ui.btnOrig
+    }
     if ($ui.btnCopy)          { $script:lblCopy             = [string]$ui.btnCopy }
     if ($ui.btnCopied)        { $script:lblCopied           = [string]$ui.btnCopied }
     if ($ui.btnPin)           { $script:lblPin              = [string]$ui.btnPin }
@@ -1969,6 +3113,7 @@ function script:New-LangMenuRow([string]$code, [string]$label, [bool]$isSelected
 
     $btn = [System.Windows.Controls.Button]::new()
     $btn.Tag = $code
+    $btn.FocusVisualStyle = $null
     $btn.Cursor = [System.Windows.Input.Cursors]::Hand
     $btn.BorderThickness = [System.Windows.Thickness]::new(0)
     $btn.HorizontalContentAlignment = [System.Windows.HorizontalAlignment]::Stretch
@@ -2064,10 +3209,89 @@ function script:Get-TargetWindowScale {
     return 1.0
 }
 
+function script:Try-PreShowThoughtOverlay {
+    $wasPinnedVisible = ($script:isPinned -and ($script:window.Visibility -eq [System.Windows.Visibility]::Visible))
+    if ((-not $wasPinnedVisible) -and ($script:window.Visibility -eq [System.Windows.Visibility]::Visible)) {
+        script:Dismiss-Overlay
+        Start-Sleep -Milliseconds 16
+    }
+
+    $box = [Win32.NativeClipPopup]::LocateAndInitTracker($script:hasAnchorPt, $script:anchorPt.X, $script:anchorPt.Y)
+    if ((-not $box.Found) -or (-not $box.LooksLikeThoughtBlock)) {
+        if (-not $wasPinnedVisible) {
+            $script:isTracking = $false
+            [Win32.NativeClipPopup]::ResetTracker()
+        }
+        return $false
+    }
+
+    if ($wasPinnedVisible) {
+        script:Set-Pinned $false
+        if ($script:window.Visibility -eq [System.Windows.Visibility]::Visible) {
+            $script:window.Hide()
+            Start-Sleep -Milliseconds 16
+            $box = [Win32.NativeClipPopup]::LocateAndInitTracker($script:hasAnchorPt, $script:anchorPt.X, $script:anchorPt.Y)
+            if (-not $box.Found) {
+                return $false
+            }
+        }
+    }
+
+    $script:isOffscreen = $false
+    $script:lostFrames = 0
+    $script:hasVerticalClip = $false
+
+    $scaleX = [Math]::Max(1.0, [double]$box.DpiScaleX)
+    $scaleY = [Math]::Max(1.0, [double]$box.DpiScaleY)
+    script:Apply-ChameleonColors $box.BgR $box.BgG $box.BgB
+
+    if ($script:popupHwnd -ne [IntPtr]::Zero) {
+        if ($box.TargetHwnd -ne [IntPtr]::Zero) {
+            $script:window.Topmost = [bool]$box.TargetIsTopmost
+            try { $script:winHelper.Owner = $box.TargetHwnd } catch {}
+        } else {
+            try { $script:winHelper.Owner = [IntPtr]::Zero } catch {}
+            $script:window.Topmost = $true
+        }
+    }
+
+    $script:curPhysLeft = $box.Left
+    $script:curPhysTop  = $box.Top
+    $script:curPhysW    = $box.Width
+    $script:curPhysH    = $box.Height
+    $script:window.Width  = ($box.Width / $scaleX)
+    $script:window.Height = ($box.Height / $scaleY)
+
+    $script:btnCopy.Content = $script:lblCopy
+    script:Set-StatusPill 'info' $script:lblSearching ''
+    $script:translatedBlock.Text = $script:lblSearchingBody
+    $script:rawOriginalText = ''
+    $script:pinnedOrigText.Text = ''
+    $script:bodyScroller.ScrollToTop()
+
+    $script:isTracking = [Win32.NativeClipPopup]::HasActiveTracker()
+    $script:lastMotionMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $script:splitRatio = 0.0
+    script:Set-SplitMode $true
+    if ($null -ne $script:timer -and $script:isTracking) {
+        $script:timer.Interval = [TimeSpan]::FromMilliseconds(8)
+    }
+
+    [void][Win32.NativeClipPopup]::WasEscapePressed()
+    if ($script:popupHwnd -ne [IntPtr]::Zero -and $script:curPhysW -gt 0) {
+        [Win32.NativeClipPopup]::PrepareOverlayPhysical($script:popupHwnd, $script:curPhysLeft, $script:curPhysTop, $script:curPhysW, $script:curPhysH)
+    }
+    $script:window.Show()
+    if ($script:popupHwnd -ne [IntPtr]::Zero -and $script:curPhysW -gt 0) {
+        [Win32.NativeClipPopup]::ShowOverlayPhysical($script:popupHwnd, $script:curPhysLeft, $script:curPhysTop, $script:curPhysW, $script:curPhysH)
+    }
+    return $true
+}
+
 function script:Cover-ThoughtBox {
     $script:isOffscreen = $false
     $script:lostFrames = 0
-    $script:rootBorder.Clip = $null
+    $script:hasVerticalClip = $false
     if ($script:isPinned) {
         script:Set-Pinned $false
     }
@@ -2102,8 +3326,9 @@ function script:Cover-ThoughtBox {
 
         $script:isTracking = [Win32.NativeClipPopup]::HasActiveTracker()
         $script:lastMotionMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        script:Update-OverlayClip
         if ($null -ne $script:timer -and $script:isTracking) {
-            $script:timer.Interval = [TimeSpan]::FromMilliseconds(15)
+            $script:timer.Interval = [TimeSpan]::FromMilliseconds(8)
         }
         return
     }
@@ -2127,6 +3352,7 @@ function script:Cover-ThoughtBox {
     $script:curPhysTop  = $physY
     $script:window.Width  = 760
     $script:window.Height = 240
+    script:Update-OverlayClip
 }
 
 function script:Step-ScrollTracking([long]$nowMs) {
@@ -2172,9 +3398,7 @@ function script:Step-ScrollTracking([long]$nowMs) {
 
     if ($tr.Status -eq 2) {
         # Another app window is in front of Antigravity's chat strip; stay quiescent
-        if ($script:timer.Interval.TotalMilliseconds -lt 42) {
-            $script:timer.Interval = [TimeSpan]::FromMilliseconds(45)
-        }
+        script:Sync-TimerInterval $nowMs
         return
     }
 
@@ -2188,9 +3412,7 @@ function script:Step-ScrollTracking([long]$nowMs) {
             script:Dismiss-Overlay
             return
         }
-        if ($script:isOffscreen -and $script:timer.Interval.TotalMilliseconds -lt 55) {
-            $script:timer.Interval = [TimeSpan]::FromMilliseconds(60)
-        }
+        script:Sync-TimerInterval $nowMs
         return
     }
 
@@ -2226,21 +3448,21 @@ function script:Step-ScrollTracking([long]$nowMs) {
         # Smoothly clip overhang when scrolling under Antigravity's top bar or bottom chat input box
         $clipTopPx = [Math]::Max(0, $tr.ViewportTop - $boxTop)
         $clipBotPx = [Math]::Min($tr.BoxHeight, $tr.ViewportBottom - $boxTop)
-        if ($clipTopPx -le 0 -and $clipBotPx -ge $tr.BoxHeight) {
-            if ($null -ne $script:rootBorder.Clip) {
-                $script:rootBorder.Clip = $null
-            }
-        } else {
-            $cTopDip = $clipTopPx / $scaleY
-            $cHeightDip = [Math]::Max(0.0, ($clipBotPx - $clipTopPx) / $scaleY)
-            $winWDip = ($tr.BoxWidth / $scaleX) + 4.0
-            $script:rootBorder.Clip = [System.Windows.Media.RectangleGeometry]::new(
-                [System.Windows.Rect]::new(0.0, $cTopDip, $winWDip, $cHeightDip)
-            )
+        $needVClip = (-not ($clipTopPx -le 0 -and $clipBotPx -ge $tr.BoxHeight))
+        $newCTopDip = if ($needVClip) { $clipTopPx / $scaleY } else { 0.0 }
+        $newCHeightDip = if ($needVClip) { [Math]::Max(0.0, ($clipBotPx - $clipTopPx) / $scaleY) } else { 0.0 }
+        if (($needVClip -ne $script:hasVerticalClip) -or
+            ([Math]::Abs($newCTopDip - $script:curClipTopDip) -gt 0.2) -or
+            ([Math]::Abs($newCHeightDip - $script:curClipHeightDip) -gt 0.2)) {
+            $script:hasVerticalClip = $needVClip
+            $script:curClipTopDip = $newCTopDip
+            $script:curClipHeightDip = $newCHeightDip
+            script:Update-OverlayClip
         }
 
         if (-not $isVis) {
             $script:isOffscreen = $false
+            script:Update-OverlayClip
             [Win32.NativeClipPopup]::PrepareOverlayPhysical($script:popupHwnd, $tr.BoxLeft, $tr.BoxTop, $tr.BoxWidth, $tr.BoxHeight)
             $script:window.Show()
             [Win32.NativeClipPopup]::ShowOverlayPhysical($script:popupHwnd, $tr.BoxLeft, $tr.BoxTop, $tr.BoxWidth, $tr.BoxHeight)
@@ -2255,16 +3477,7 @@ function script:Step-ScrollTracking([long]$nowMs) {
         $script:lastMotionMs = $nowMs
     }
 
-    if (($nowMs - $script:lastMotionMs) -lt 750) {
-        if ($script:timer.Interval.TotalMilliseconds -ne 15) {
-            $script:timer.Interval = [TimeSpan]::FromMilliseconds(15)
-        }
-    } else {
-        $targetIdle = if ($script:isOffscreen) { 60 } else { 42 }
-        if ($script:timer.Interval.TotalMilliseconds -ne $targetIdle) {
-            $script:timer.Interval = [TimeSpan]::FromMilliseconds($targetIdle)
-        }
-    }
+    script:Sync-TimerInterval $nowMs
 }
 
 $script:headerBar.Add_MouseLeftButtonDown({
@@ -2310,7 +3523,12 @@ $script:window.Add_PreviewMouseWheel({
         $e.Handled = $true
         return
     }
-    if ($script:origBorder.Visibility -eq [System.Windows.Visibility]::Visible -and $script:originalBox.IsMouseOver) {
+    if ($script:pinnedOrigUnderlay.Visibility -eq [System.Windows.Visibility]::Visible -and $script:pinnedOrigUnderlay.IsMouseOver) {
+        if ($script:pinnedOrigScroller.ScrollableHeight -gt 0.5) {
+            $nextOrigOff = [Math]::Max(0.0, [Math]::Min($script:pinnedOrigScroller.ScrollableHeight, $script:pinnedOrigScroller.VerticalOffset - ($e.Delta * 0.45)))
+            $script:pinnedOrigScroller.ScrollToVerticalOffset($nextOrigOff)
+        }
+        $e.Handled = $true
         return
     }
     if ($script:bodyScroller.ScrollableHeight -gt 0.5) {
@@ -2347,14 +3565,59 @@ $script:langPopup.Add_Closed({
 })
 
 $script:btnOrig.Add_Click({
-    $script:showOrig = -not $script:showOrig
-    if ($script:showOrig -and $script:originalBox.Text.Length -gt 0) {
-        $script:origBorder.Visibility = [System.Windows.Visibility]::Visible
-        $script:btnOrig.Foreground = script:Brush-Of '#7AB4FF'
-    } else {
-        $script:origBorder.Visibility = [System.Windows.Visibility]::Collapsed
-        $script:btnOrig.Foreground = script:Brush-Of '#666D7A'
+    $nextSplit = (-not $script:splitMode)
+    if ($nextSplit) {
+        $script:splitRatio = 0.0
     }
+    script:Set-SplitMode $nextSplit
+})
+
+$script:splitGrip.Add_MouseLeftButtonDown({
+    param($s, $e)
+    $nowClick = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if (($nowClick - $script:lastSplitClickMs) -lt 320) {
+        $script:lastSplitClickMs = 0
+        $script:isDraggingSplit = $false
+        try { $script:splitGrip.ReleaseMouseCapture() } catch {}
+        $script:splitRatio = if ($script:splitRatio -gt 0.02) { 0.0 } else { 0.38 }
+        script:Update-OverlayClip
+        $e.Handled = $true
+        return
+    }
+    $script:lastSplitClickMs = $nowClick
+    $script:isDraggingSplit = $true
+    try { [void]$script:splitGrip.CaptureMouse() } catch {}
+    script:Sync-TimerInterval $nowClick
+    $e.Handled = $true
+})
+
+$script:splitGrip.Add_MouseMove({
+    param($s, $e)
+    if (-not $script:isDraggingSplit) { return }
+    if ($e.LeftButton -ne [System.Windows.Input.MouseButtonState]::Pressed) {
+        $script:isDraggingSplit = $false
+        try { $script:splitGrip.ReleaseMouseCapture() } catch {}
+        return
+    }
+    $pt = $e.GetPosition($script:outerOverlayGrid)
+    $winWDip = if ($script:window.Width -gt 40) { [double]$script:window.Width } else { 780.0 }
+    $rawRatio = $pt.X / [Math]::Max(100.0, $winWDip)
+    $script:splitRatio = script:Clamp-SplitRatio $rawRatio $winWDip
+    script:Update-OverlayClip
+    $e.Handled = $true
+})
+
+$script:splitGrip.Add_MouseLeftButtonUp({
+    param($s, $e)
+    if ($script:isDraggingSplit) {
+        $script:isDraggingSplit = $false
+        try { $script:splitGrip.ReleaseMouseCapture() } catch {}
+        $e.Handled = $true
+    }
+})
+
+$script:splitGrip.Add_LostMouseCapture({
+    $script:isDraggingSplit = $false
 })
 
 $script:btnCopy.Add_Click({
@@ -2401,6 +3664,11 @@ function script:Handle-Command($msg) {
         script:Emit-Json @{ type = 'selftest_result'; ok = ($resStr -eq 'OK'); detail = $resStr }
         return
     }
+    if ($cmd -eq 'selftest_classifier') {
+        $resStr = [Win32.NativeClipPopup]::SelfTestClassifier()
+        script:Emit-Json @{ type = 'selftest_classifier_result'; ok = ($resStr -eq 'OK'); detail = $resStr }
+        return
+    }
     if ($cmd -eq 'selftest_ui') {
         script:Rebuild-LanguageMenu
         $hasArrow = $script:headerTitle.Text.Contains('▾')
@@ -2414,7 +3682,136 @@ function script:Handle-Command($msg) {
             headerTitle = $script:headerTitle.Text
             tipLang = [string]$script:btnLang.ToolTip
             tipClose = [string]$script:btnClose.ToolTip
+            lblSearching = $script:lblSearching
+            lblSearchingBody = $script:lblSearchingBody
+            lblUnmatched = $script:lblUnmatched
+            lblPillUnmatched = $script:lblPillUnmatched
+            lblPillApiError = $script:lblPillApiError
+            lblPillFallback = $script:lblPillFallback
+            tipSplitSlider = [string]$script:splitGrip.ToolTip
             menuItems = $itemCount
+        }
+        return
+    }
+    if ($cmd -eq 'selftest_split') {
+        $script:window.Width = 780.0
+        $script:window.Height = 250.0
+        $script:rawOriginalText = 'Evaluating mutex lease and concurrent session state.'
+        $script:pinnedOrigText.Text = $script:rawOriginalText
+        $script:isPinned = $false
+        $script:isTracking = $true
+        $script:hasVerticalClip = $false
+        $script:splitRatio = 0.36
+        script:Set-SplitMode $true
+
+        $liveSliderVis = ($script:splitSliderCanvas.Visibility -eq [System.Windows.Visibility]::Visible)
+        $liveUnderlayCol = ($script:pinnedOrigUnderlay.Visibility -eq [System.Windows.Visibility]::Collapsed)
+        $liveClipX = if ($null -ne $script:rootBorder.Clip) { [double]$script:rootBorder.Clip.Rect.X } else { -1.0 }
+
+        # Full left edge 0.0 (0% wipe -> 100% translated cover, zero English peeking out on left, handle clamped >= 0)
+        $script:splitRatio = script:Clamp-SplitRatio -0.05 780.0
+        script:Update-OverlayClip
+        $leftZeroClipX = if ($null -ne $script:rootBorder.Clip) { [double]$script:rootBorder.Clip.Rect.X } else { -1.0 }
+        $leftZeroClipW = if ($null -ne $script:rootBorder.Clip) { [double]$script:rootBorder.Clip.Rect.Width } else { -1.0 }
+        $leftZeroLineX = [double][System.Windows.Controls.Canvas]::GetLeft($script:splitLine)
+        $leftZeroThumbX = [double][System.Windows.Controls.Canvas]::GetLeft($script:splitGrip)
+
+        # Drag to 0.60
+        $script:splitRatio = script:Clamp-SplitRatio 0.60 780.0
+        script:Update-OverlayClip
+        $dragClipX = if ($null -ne $script:rootBorder.Clip) { [double]$script:rootBorder.Clip.Rect.X } else { -1.0 }
+
+        # Full right edge 1.0 (100% wipe -> 0px translated width, 100% underlying English visible, toolbar unclipped!)
+        $script:splitRatio = script:Clamp-SplitRatio 1.05 780.0
+        script:Update-OverlayClip
+        $rightFullClipX = if ($null -ne $script:rootBorder.Clip) { [double]$script:rootBorder.Clip.Rect.X } else { -1.0 }
+        $rightFullClipW = if ($null -ne $script:rootBorder.Clip) { [double]$script:rootBorder.Clip.Rect.Width } else { -1.0 }
+        $rightFullLineX = [double][System.Windows.Controls.Canvas]::GetLeft($script:splitLine)
+        $rightFullThumbX = [double][System.Windows.Controls.Canvas]::GetLeft($script:splitGrip)
+        $toolbarUnclippedAtFullRight = (
+            ($script:floatingToolbarBorder.Visibility -eq [System.Windows.Visibility]::Visible) -and
+            ($null -eq $script:floatingToolbarBorder.Clip)
+        )
+
+        # Pinned fallback underlay check
+        $script:splitRatio = 0.40
+        $script:isPinned = $true
+        script:Update-OverlayClip
+        $pinUnderlayVis = ($script:pinnedOrigUnderlay.Visibility -eq [System.Windows.Visibility]::Visible)
+        $pinUnderlayW = if ($null -ne $script:pinnedOrigUnderlay.Clip) { [double]$script:pinnedOrigUnderlay.Clip.Rect.Width } else { -1.0 }
+        $pinUnderlayTextOk = ($script:pinnedOrigText.Text -eq $script:rawOriginalText)
+
+        # Vertical scroll-clip composition check (FloatingToolbarBorder clipped vertically ONLY, X stays 0.0)
+        $script:isPinned = $false
+        $script:hasVerticalClip = $true
+        $script:curClipTopDip = 42.0
+        $script:curClipHeightDip = 160.0
+        script:Update-OverlayClip
+        $vClipRootY = if ($null -ne $script:rootBorder.Clip) { [double]$script:rootBorder.Clip.Rect.Y } else { -1.0 }
+        $vClipSliderY = if ($null -ne $script:splitSliderCanvas.Clip) { [double]$script:splitSliderCanvas.Clip.Rect.Y } else { -1.0 }
+        $vClipToolbarX = if ($null -ne $script:floatingToolbarBorder.Clip) { [double]$script:floatingToolbarBorder.Clip.Rect.X } else { -1.0 }
+        $vClipToolbarY = if ($null -ne $script:floatingToolbarBorder.Clip) { [double]$script:floatingToolbarBorder.Clip.Rect.Y } else { -1.0 }
+
+        # Verify toolbar buttons have FocusVisualStyle = null (no dotted Win32 focus rectangle)
+        $focusVisualClean = (($null -eq $script:btnOrig.FocusVisualStyle) -and ($null -eq $script:btnClose.FocusVisualStyle))
+
+        # Toggle OFF check
+        $script:hasVerticalClip = $false
+        $script:isTracking = $false
+        script:Set-SplitMode $false
+        $offClean = (
+            ($script:splitSliderCanvas.Visibility -eq [System.Windows.Visibility]::Collapsed) -and
+            ($null -eq $script:rootBorder.Clip) -and
+            ($null -eq $script:floatingToolbarBorder.Clip)
+        )
+
+        # Restore default-on far-left (0.0) state
+        $script:splitRatio = 0.0
+        script:Set-SplitMode $true
+        $defaultRestored = ($script:splitMode -and ($script:splitRatio -eq 0.0) -and ($script:splitSliderCanvas.Visibility -eq [System.Windows.Visibility]::Visible))
+
+        $allOk = (
+            $focusVisualClean -and
+            $liveSliderVis -and
+            $liveUnderlayCol -and
+            ([Math]::Abs($liveClipX - 280.8) -lt 0.5) -and
+            ($leftZeroClipX -eq 0.0) -and
+            ([Math]::Abs($leftZeroClipW - 780.0) -lt 0.5) -and
+            ($leftZeroLineX -eq 0.0) -and
+            ($leftZeroThumbX -eq 0.0) -and
+            ([Math]::Abs($dragClipX - 468.0) -lt 0.5) -and
+            ([Math]::Abs($rightFullClipX - 780.0) -lt 0.5) -and
+            ($rightFullClipW -eq 0.0) -and
+            ([Math]::Abs($rightFullLineX - 778.0) -lt 0.5) -and
+            ([Math]::Abs($rightFullThumbX - 754.0) -lt 0.5) -and
+            $toolbarUnclippedAtFullRight -and
+            $pinUnderlayVis -and
+            $pinUnderlayTextOk -and
+            ([Math]::Abs($pinUnderlayW - 312.0) -lt 0.5) -and
+            ([Math]::Abs($vClipRootY - 42.0) -lt 0.2) -and
+            ([Math]::Abs($vClipSliderY - 42.0) -lt 0.2) -and
+            ($vClipToolbarX -eq 0.0) -and
+            ([Math]::Abs($vClipToolbarY - 41.0) -lt 0.2) -and
+            $offClean -and
+            $defaultRestored
+        )
+        script:Emit-Json @{
+            type = 'selftest_split_result'
+            ok = $allOk
+            focusVisualClean = $focusVisualClean
+            defaultRestored = $defaultRestored
+            liveClipX = $liveClipX
+            leftZeroClipX = $leftZeroClipX
+            leftZeroClipW = $leftZeroClipW
+            leftZeroThumbX = $leftZeroThumbX
+            dragClipX = $dragClipX
+            rightFullClipX = $rightFullClipX
+            rightFullClipW = $rightFullClipW
+            rightFullThumbX = $rightFullThumbX
+            toolbarUnclippedAtFullRight = $toolbarUnclippedAtFullRight
+            pinUnderlayW = $pinUnderlayW
+            vClipSliderY = $vClipSliderY
+            vClipToolbarX = $vClipToolbarX
         }
         return
     }
@@ -2432,27 +3829,81 @@ function script:Handle-Command($msg) {
         $script:btnCopy.Content = $script:lblCopy
         return
     }
-    if ($cmd -eq 'show' -or $cmd -eq 'update') {
+    if ($cmd -eq 'not_matched') {
         if ($null -ne $msg.ui -or $null -ne $msg.targetLang -or $null -ne $msg.languages) {
             script:Apply-UiStrings $msg.ui $msg.targetLang $msg.languages
         }
+        $script:splitRatio = 0.0
+        script:Set-SplitMode $true
+        $script:btnCopy.Content = $script:lblCopy
+        $script:translatedBlock.Text = if ($msg.text) { [string]$msg.text } else { $script:lblUnmatched }
+        script:Set-StatusPill 'warn' $script:lblPillUnmatched $script:translatedBlock.Text
+        $script:rawOriginalText = ''
+        $script:pinnedOrigText.Text = ''
+        if ($script:isHeadless) {
+            script:Emit-Json @{
+                type = 'rendered'
+                cmd = 'not_matched'
+                text = $script:translatedBlock.Text
+                pillVisible = ($script:statusPillBorder.Visibility -eq [System.Windows.Visibility]::Visible)
+                pillKind = $script:pillKind
+                pillText = [string]$script:statusPillText.Text
+                pillTip = [string]$script:statusPillBorder.ToolTip
+                splitMode = [bool]$script:splitMode
+                splitRatio = [double]$script:splitRatio
+            }
+            return
+        }
+        if (($script:window.Visibility -eq [System.Windows.Visibility]::Visible) -and (-not $script:isPinned)) {
+            $script:autoHideAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 2200
+        }
+        return
+    }
+    if ($cmd -eq 'show' -or $cmd -eq 'update') {
+        $script:autoHideAtMs = 0
+        if ($null -ne $msg.ui -or $null -ne $msg.targetLang -or $null -ne $msg.languages) {
+            script:Apply-UiStrings $msg.ui $msg.targetLang $msg.languages
+        }
+        if ($cmd -eq 'show' -and (-not [bool]$msg.reusePosition)) {
+            $script:splitRatio = 0.0
+            script:Set-SplitMode $true
+        }
         $script:btnCopy.Content = $script:lblCopy
         if ($cmd -eq 'show') {
-            $script:statusSubText.Text = $script:lblTranslating
+            script:Set-StatusPill 'info' $script:lblTranslating ''
         } else {
-            $script:statusSubText.Text = ''
+            if ([bool]$msg.isError) {
+                $errTip = if ($msg.error) { [string]$msg.error } elseif ($msg.warning) { [string]$msg.warning } elseif ($msg.text) { [string]$msg.text } else { '' }
+                script:Set-StatusPill 'error' $script:lblPillApiError $errTip
+            } elseif ([bool]$msg.isFallback) {
+                $fbTip = if ($msg.warning) { [string]$msg.warning } else { '' }
+                script:Set-StatusPill 'warn' $script:lblPillFallback $fbTip
+            } else {
+                script:Set-StatusPill 'none' '' ''
+            }
         }
         if ($null -ne $msg.text) {
             $script:translatedBlock.Text = [string]$msg.text
         }
         if ($null -ne $msg.original) {
-            $script:originalBox.Text = [string]$msg.original
-            if ($script:showOrig -and $script:originalBox.Text.Length -gt 0) {
-                $script:origBorder.Visibility = [System.Windows.Visibility]::Visible
+            $script:rawOriginalText = [string]$msg.original
+            $script:pinnedOrigText.Text = $script:rawOriginalText
+            if ($script:splitMode) {
+                script:Update-OverlayClip
             }
         }
         if ($script:isHeadless) {
-            script:Emit-Json @{ type = 'rendered'; cmd = $cmd; text = $script:translatedBlock.Text }
+            script:Emit-Json @{
+                type = 'rendered'
+                cmd = $cmd
+                text = $script:translatedBlock.Text
+                pillVisible = ($script:statusPillBorder.Visibility -eq [System.Windows.Visibility]::Visible)
+                pillKind = $script:pillKind
+                pillText = [string]$script:statusPillText.Text
+                pillTip = [string]$script:statusPillBorder.ToolTip
+                splitMode = [bool]$script:splitMode
+                splitRatio = [double]$script:splitRatio
+            }
             return
         }
         $alreadyShowing = ($script:window.Visibility -eq [System.Windows.Visibility]::Visible)
@@ -2487,8 +3938,8 @@ function script:Handle-Command($msg) {
 
 [Win32.NativeClipPopup]::StartStdinReader()
 
-$script:timer = [System.Windows.Threading.DispatcherTimer]::new()
-$script:timer.Interval = [TimeSpan]::FromMilliseconds(45)
+$script:timer = [System.Windows.Threading.DispatcherTimer]::new([System.Windows.Threading.DispatcherPriority]::Render)
+$script:timer.Interval = [TimeSpan]::FromMilliseconds(40)
 $script:timer.Add_Tick({
     $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 
@@ -2512,9 +3963,59 @@ $script:timer.Add_Tick({
         return
     }
 
-    script:Step-ScrollTracking $nowMs
+    if ($script:autoHideAtMs -gt 0 -and $nowMs -ge $script:autoHideAtMs) {
+        if ($script:isPinned) {
+            $script:autoHideAtMs = 0
+        } elseif ($script:window.IsMouseOver -or ($null -ne $script:langPopup -and $script:langPopup.IsOpen)) {
+            $script:autoHideAtMs = $nowMs + 1000
+        } else {
+            $script:autoHideAtMs = 0
+            script:Dismiss-Overlay
+        }
+    }
 
-    if (($nowMs - $script:lastHousekeepMs) -ge 220) {
+    script:Step-ScrollTracking $nowMs
+    if ((-not $script:isTracking) -or $script:isPinned) {
+        script:Sync-TimerInterval $nowMs
+    }
+
+    if ((-not $script:isHeadless) -and (($nowMs - $script:lastClipCheckMs) -ge 35)) {
+        $script:lastClipCheckMs = $nowMs
+        $seq = [Win32.NativeClipPopup]::GetClipboardSequenceNumber()
+        if ($seq -ne $script:lastSeq) {
+            $script:lastSeq = $seq
+            # ONLY read clipboard when the user's active foreground window IS Antigravity!
+            if ($nowMs -gt $script:ignoreUntilMs -and [Win32.NativeClipPopup]::IsAntigravityClipboardSource($PID)) {
+                $script:anchorPt = [System.Windows.Forms.Cursor]::Position
+                $script:hasAnchorPt = $true
+                $txt = $null
+                for ($attempt = 0; $attempt -lt 4; $attempt++) {
+                    try {
+                        if ([System.Windows.Forms.Clipboard]::ContainsText()) {
+                            $candidate = [System.Windows.Forms.Clipboard]::GetText()
+                            if ($candidate -and $candidate.Length -gt 0) {
+                                $txt = $candidate
+                                break
+                            }
+                        }
+                    } catch {}
+                    if ($attempt -lt 3) {
+                        Start-Sleep -Milliseconds 12
+                    }
+                }
+                if ($null -ne $txt) {
+                    $script:lastSeq = [Win32.NativeClipPopup]::GetClipboardSequenceNumber()
+                }
+                if ($txt -and $txt.Length -ge 8 -and $txt.Length -le 50000) {
+                    $script:autoHideAtMs = 0
+                    $preShown = script:Try-PreShowThoughtOverlay
+                    script:Emit-Json @{ type = 'clipboard'; seq = $seq; text = $txt; preShown = [bool]$preShown }
+                }
+            }
+        }
+    }
+
+    if (($nowMs - $script:lastHousekeepMs) -ge 250) {
         $script:lastHousekeepMs = $nowMs
 
         if ($script:ownerPidInt -gt 0) {
@@ -2522,27 +4023,6 @@ $script:timer.Add_Tick({
                 script:Dismiss-Overlay
                 $script:app.Shutdown()
                 return
-            }
-        }
-
-        if (-not $script:isHeadless) {
-            $seq = [Win32.NativeClipPopup]::GetClipboardSequenceNumber()
-            if ($seq -ne $script:lastSeq) {
-                $script:lastSeq = $seq
-                # ONLY read clipboard when the user's active foreground window IS Antigravity!
-                if ($nowMs -gt $script:ignoreUntilMs -and [Win32.NativeClipPopup]::IsAntigravityClipboardSource($PID)) {
-                    $script:anchorPt = [System.Windows.Forms.Cursor]::Position
-                    $script:hasAnchorPt = $true
-                    Start-Sleep -Milliseconds 65
-                    try {
-                        if ([System.Windows.Forms.Clipboard]::ContainsText()) {
-                            $txt = [System.Windows.Forms.Clipboard]::GetText()
-                            if ($txt -and $txt.Length -ge 16 -and $txt.Length -le 50000) {
-                                script:Emit-Json @{ type = 'clipboard'; seq = $seq; text = $txt }
-                            }
-                        }
-                    } catch {}
-                }
             }
         }
     }

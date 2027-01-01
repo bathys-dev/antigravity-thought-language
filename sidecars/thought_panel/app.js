@@ -545,15 +545,15 @@
           return;
         }
         if (st.status === 'error') {
-          box.className = 'test-result err';
+          box.className = 'test-result error';
           box.textContent = `${t('testFailed', 'Test failed: ')}${st.error}`;
           return;
         }
       }
-      box.className = 'test-result err';
+      box.className = 'test-result error';
       box.textContent = `${t('testFailed', 'Test failed: ')}Timeout`;
     } catch (err) {
-      box.className = 'test-result err';
+      box.className = 'test-result error';
       box.textContent = `${t('testFailed', 'Test failed: ')}${err.message}`;
     }
   });

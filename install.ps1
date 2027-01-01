@@ -51,7 +51,7 @@ if (-not (Test-Path $targetDir)) {
     }
 }
 
-foreach ($item in @('plugin.json', 'README.md', 'LICENSE', 'assets', 'lib', 'sidecars')) {
+foreach ($item in @('plugin.json', 'README.md', 'LICENSE', 'docs', 'assets', 'lib', 'sidecars')) {
     $srcPath = Join-Path $projectRoot $item
     if (Test-Path $srcPath) {
         Copy-Item -Path $srcPath -Destination $targetDir -Recurse -Force
@@ -59,10 +59,10 @@ foreach ($item in @('plugin.json', 'README.md', 'LICENSE', 'assets', 'lib', 'sid
 }
 
 Write-Host ""
-Write-Host "安裝完成！" -ForegroundColor Green
-Write-Host "安裝路徑：$targetDir"
+Write-Host "Installed Thought Language successfully! / 安裝完成！" -ForegroundColor Green
+Write-Host "Install path / 安裝路徑：$targetDir"
 Write-Host ""
-Write-Host "使用方式：" -ForegroundColor Cyan
-Write-Host "  1. 在 Antigravity 左側欄進入 Plugins（外掛程式）確認已啟用「思維鏈翻譯」（首次安裝若未出現，重啟一次 Antigravity 即可）。"
-Write-Host "  2. 展開任意英文「已思考」區塊，選取其中一小段按 Ctrl+C（或右鍵複製），即會原地覆蓋顯示譯文！"
-Write-Host "  3. 亦可在右側輔助面板按「+」開啟「思維鏈翻譯」使用內嵌翻譯器與引擎設定。"
+Write-Host "Quick Start / 使用方式：" -ForegroundColor Cyan
+Write-Host "  1. In Antigravity -> Plugins, ensure 'Thought Language' is enabled (restart Antigravity once on first install)."
+Write-Host "  2. Select any short phrase inside an expanded Thought block and press Ctrl+C (or right-click Copy) for in-place overlay translation!"
+Write-Host "  3. Or open 'Thought Language' from the '+' button in the right auxiliary pane for latest-thought & free-form translation."

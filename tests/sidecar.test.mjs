@@ -43,14 +43,22 @@ test('Minimal v2 Sidecar translates zero background items, matches transcript cl
   writeFileSync(appStoragePath, JSON.stringify({ 'agy.i18n.locale': 'zh-TW' }), 'utf-8');
 
   const calls = [];
+  const popupCommands = [];
   const { server, url, service } = await startStandaloneServer({
     port: 0,
     dataDir,
     appStoragePath,
     disablePopupHost: true,
+    onPopupCommand: (cmdPayload) => popupCommands.push(cmdPayload),
     findAppDataDirs: () => [appDataDir],
     providerImpls: {
+      gemini: async () => {
+        throw new Error('Gemini HTTP 429 rate limited');
+      },
       google_free: async (text, cfg) => {
+        if (text.includes('SIMULATE_TOTAL_SERVER_FAILURE')) {
+          throw new Error('Google HTTP 503 Service Unavailable');
+        }
         calls.push({ text, tl: cfg.targetLang });
         await sleep(20);
         if (cfg.targetLang === 'es') {
@@ -77,11 +85,50 @@ test('Minimal v2 Sidecar translates zero background items, matches transcript cl
     const ignored = service.handleClipboardCopy('SUPER_SECRET_API_KEY_1234567890_DO_NOT_SEND');
     assert.equal(ignored, null);
     assert.equal(calls.length, 0);
+    assert.equal(popupCommands.length, 0);
 
-    // 4. Copying a thought that exists in transcript.jsonl triggers translation of that canonical thought
-    const matched = service.handleClipboardCopy('已思考 8 秒\nFirst thought block inside transcript file');
+    // 3b. Pre-shown visual thought block that is NOT yet in transcript.jsonl (e.g. still streaming):
+    // sends ZERO translation API calls, keeps currentItem empty, and notifies popup_host with localized not_matched!
+    const unmatchedPreShown = service.handleClipboardCopy(
+      'Streaming thought sentence not yet flushed to disk',
+      { preShown: true },
+    );
+    assert.equal(unmatchedPreShown, null);
+    assert.equal(calls.length, 0);
+    assert.equal(popupCommands.length, 1);
+    assert.equal(popupCommands[0].cmd, 'not_matched');
+    assert.equal(
+      popupCommands[0].text,
+      '此段思考尚在生成中或尚未寫入本機紀錄，請待思考完成後再複製。',
+    );
+    const afterUnmatched = await (await fetch(`${url}api/current`)).json();
+    assert.equal(afterUnmatched.item.status, 'empty');
+    assert.equal(afterUnmatched.item.original, '');
+
+    // 3c. HTTP POST /api/clipboard-copy also forwards preShown and enforces strict privacy on unmatched text
+    const httpUnmatched = await (
+      await fetch(`${url}api/clipboard-copy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'ANOTHER_PRIVATE_TOKEN_987654321', preShown: true }),
+      })
+    ).json();
+    assert.equal(httpUnmatched.ok, false);
+    assert.equal(httpUnmatched.match, null);
+    assert.equal(calls.length, 0);
+    assert.equal(popupCommands.length, 2);
+    assert.equal(popupCommands[1].cmd, 'not_matched');
+
+    // 4. Copying a thought that exists in transcript.jsonl with preShown: true transitions in-place (reusePosition: true)
+    popupCommands.length = 0;
+    const matched = service.handleClipboardCopy(
+      '已思考 8 秒\nFirst thought block inside transcript file',
+      { preShown: true },
+    );
     assert.ok(matched);
     assert.equal(matched.stepIndex, 1);
+    assert.equal(popupCommands[0]?.cmd, 'show');
+    assert.equal(popupCommands[0]?.reusePosition, true);
 
     let doneItem = null;
     for (let i = 0; i < 25; i += 1) {
@@ -97,6 +144,10 @@ test('Minimal v2 Sidecar translates zero background items, matches transcript cl
     assert.match(doneItem.translation, /^【繁體中文譯文】/);
     assert.equal(calls.length, 1);
     assert.equal(calls[0].tl, 'zh-TW');
+    const updateCmd = popupCommands.find((c) => c.cmd === 'update');
+    assert.ok(updateCmd);
+    assert.equal(updateCmd.isError, false);
+    assert.equal(updateCmd.isFallback, false);
 
     // 4b. User sets translation targetLang = 'es' (Spanish) while Antigravity UI stays 'zh-TW'!
     const cfgUpdate = await (
@@ -149,6 +200,36 @@ test('Minimal v2 Sidecar translates zero background items, matches transcript cl
       }
     }
     assert.equal(doneItem.original, 'Latest thought block ready for one-click translation.');
+
+    // 7. Diagnostic status pill flags: custom API fallback (isFallback: true) and total failure (isError: true)
+    await fetch(`${url}api/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'gemini', fallbackToGoogleFree: true, targetLang: 'zh-TW' }),
+    });
+    popupCommands.length = 0;
+    service.translateTextDirect({ text: 'Fallback diagnostic pill verification sentence.', showPopup: true });
+    for (let i = 0; i < 30; i += 1) {
+      await sleep(25);
+      if (popupCommands.some((c) => c.cmd === 'update')) break;
+    }
+    const fbUpdate = popupCommands.find((c) => c.cmd === 'update');
+    assert.ok(fbUpdate);
+    assert.equal(fbUpdate.isError, false);
+    assert.equal(fbUpdate.isFallback, true);
+    assert.match(fbUpdate.warning, /429/);
+
+    popupCommands.length = 0;
+    service.translateTextDirect({ text: 'SIMULATE_TOTAL_SERVER_FAILURE sentence', showPopup: true });
+    for (let i = 0; i < 30; i += 1) {
+      await sleep(25);
+      if (popupCommands.some((c) => c.cmd === 'update')) break;
+    }
+    const errUpdate = popupCommands.find((c) => c.cmd === 'update');
+    assert.ok(errUpdate);
+    assert.equal(errUpdate.isError, true);
+    assert.equal(errUpdate.isFallback, false);
+    assert.match(errUpdate.error, /503/);
   } finally {
     await new Promise((r) => server.close(r));
     rmSync(root, { recursive: true, force: true });

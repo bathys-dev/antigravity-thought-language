@@ -29,7 +29,6 @@ import {
 } from '../../lib/transcript.mjs';
 import {
   activeModelForConfig,
-  getGoogleCooldownRemainingMs,
   translateThought,
 } from '../../lib/translator.mjs';
 
@@ -123,6 +122,7 @@ export function createThoughtPanelService(options = {}) {
   };
 
   let currentJobSeq = 0;
+  let currentJobShowPopup = false;
   const testRuns = new Map();
 
   // Persistent STA WPF popup + clipboard daemon
@@ -140,6 +140,11 @@ export function createThoughtPanelService(options = {}) {
   }
 
   function sendPopupCommand(payload) {
+    if (typeof options.onPopupCommand === 'function') {
+      try {
+        options.onPopupCommand(payload);
+      } catch {}
+    }
     if (!popupChild || !popupChild.stdin || popupChild.stdin.destroyed) return;
     try {
       popupChild.stdin.write(`${JSON.stringify(payload)}\n`);
@@ -221,7 +226,7 @@ export function createThoughtPanelService(options = {}) {
                   languages: SUPPORTED_LANGUAGES,
                 });
               } else if (msg?.type === 'clipboard' && typeof msg.text === 'string') {
-                handleClipboardCopy(msg.text);
+                handleClipboardCopy(msg.text, { preShown: Boolean(msg.preShown) });
               } else if (
                 msg?.type === 'set_target_lang' &&
                 typeof msg.targetLang === 'string'
@@ -269,11 +274,27 @@ export function createThoughtPanelService(options = {}) {
       currentItem.targetLang === resolvedTargetLang &&
       currentItem.provider === cfg.provider
     ) {
+      if (showPopup) {
+        currentJobShowPopup = true;
+        if (cfg.popupEnabled) {
+          sendPopupCommand({
+            cmd: 'show',
+            reusePosition: Boolean(reuseOverlayPosition),
+            ui: uiBundle.overlay,
+            targetLang: cfg.targetLang,
+            languages: SUPPORTED_LANGUAGES,
+            provider: uiBundle.overlay.translatingShort,
+            text: uiBundle.overlay.translatingBody,
+            original: clean,
+          });
+        }
+      }
       return { ok: true, id: currentItem.id, deduplicated: true };
     }
 
     currentJobSeq += 1;
     const jobSeq = currentJobSeq;
+    currentJobShowPopup = Boolean(showPopup);
 
     currentItem = {
       id: `${jobSeq}`,
@@ -330,9 +351,12 @@ export function createThoughtPanelService(options = {}) {
         };
         bumpRevision();
 
-        if (showPopup && cfg.popupEnabled) {
+        if (currentJobShowPopup && cfg.popupEnabled) {
           sendPopupCommand({
             cmd: 'update',
+            isError: false,
+            isFallback: Boolean(res.fallbackFrom),
+            warning: res.warning || '',
             ui: uiBundle.overlay,
             targetLang: cfg.targetLang,
             languages: SUPPORTED_LANGUAGES,
@@ -362,9 +386,13 @@ export function createThoughtPanelService(options = {}) {
         };
         bumpRevision();
 
-        if (showPopup && cfg.popupEnabled) {
+        if (currentJobShowPopup && cfg.popupEnabled) {
           sendPopupCommand({
             cmd: 'update',
+            isError: true,
+            isFallback: false,
+            error: msg,
+            warning: msg,
             ui: uiBundle.overlay,
             targetLang: cfg.targetLang,
             languages: SUPPORTED_LANGUAGES,
@@ -383,17 +411,31 @@ export function createThoughtPanelService(options = {}) {
    * Only triggers popup & translation if the copied string matches a thought block
    * recorded in Antigravity's local transcript.jsonl.
    */
-  function handleClipboardCopy(rawText) {
+  function handleClipboardCopy(rawText, { preShown = false } = {}) {
     const match = matchThoughtFromClipboard(rawText, {
       preferredConvId: activeConvHint,
       appDataDirs: getAppDataDirs(),
     });
-    if (!match) return null;
+    if (!match) {
+      // Strict privacy invariant: NEVER send unmatched clipboard text to any translator!
+      if (preShown && config.popupEnabled) {
+        const { uiBundle } = computeLocaleContext(config);
+        sendPopupCommand({
+          cmd: 'not_matched',
+          ui: uiBundle.overlay,
+          targetLang: config.targetLang,
+          languages: SUPPORTED_LANGUAGES,
+          text: uiBundle.overlay.unmatchedBody,
+        });
+      }
+      return null;
+    }
 
     // Translate ONLY the canonical thought text from transcript.jsonl (never raw clipboard bytes)
     startTranslationJob(match.thought.thinking, {
       source: 'clipboard',
       showPopup: true,
+      reuseOverlayPosition: Boolean(preShown),
     });
     return {
       conversationId: match.conversationId,
@@ -462,9 +504,6 @@ export function createThoughtPanelService(options = {}) {
       typeof query.clientLocale === 'string' ? query.clientLocale : '',
     );
 
-    const cooldownSec =
-      cfg.provider === 'google_free' ? Math.ceil(getGoogleCooldownRemainingMs() / 1000) : 0;
-
     const etag = createHash('sha256')
       .update(
         [
@@ -477,20 +516,18 @@ export function createThoughtPanelService(options = {}) {
           uiLocale,
           resolvedTargetLang,
           cfg.popupEnabled,
-          Math.ceil(cooldownSec / 10),
         ].join('|'),
       )
       .digest('hex')
       .slice(0, 20);
 
     if (query.etag && query.etag === etag) {
-      return { unchanged: true, etag, cooldownSec };
+      return { unchanged: true, etag };
     }
 
     const badges = uiBundle.panel.providerBadges;
     return {
       item: currentItem,
-      cooldownSec,
       configSummary: {
         provider: cfg.provider,
         providerLabel: badges[cfg.provider] || PROVIDER_DISPLAY[cfg.provider] || cfg.provider,
@@ -741,7 +778,9 @@ export function startStandaloneServer(options = {}) {
         if (pathname === '/api/translate-text') return sendJson(service.translateTextDirect(body));
         if (pathname === '/api/translate-latest') return sendJson(service.translateLatestThought(body));
         if (pathname === '/api/clipboard-copy') {
-          const hit = service.handleClipboardCopy(body?.text || '');
+          const hit = service.handleClipboardCopy(body?.text || '', {
+            preShown: Boolean(body?.preShown),
+          });
           return sendJson({ ok: Boolean(hit), match: hit });
         }
         if (pathname === '/api/config') return sendJson(service.updateConfig(body));
@@ -800,7 +839,9 @@ async function boot() {
     app.api('/api/translate-text', (data) => service.translateTextDirect(data || {}), 'POST');
     app.api('/api/translate-latest', (data) => service.translateLatestThought(data || {}, app.config?.conversationId || ''), 'POST');
     app.api('/api/clipboard-copy', (data) => {
-      const hit = service.handleClipboardCopy(data?.text || '');
+      const hit = service.handleClipboardCopy(data?.text || '', {
+        preShown: Boolean(data?.preShown),
+      });
       return { ok: Boolean(hit), match: hit };
     }, 'POST');
     app.api('/api/config', (data) => service.getConfigPayload(data || {}), 'GET');
