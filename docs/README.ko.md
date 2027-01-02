@@ -1,4 +1,4 @@
-# Antigravity Thought Language (`v1.0.0`)
+# Antigravity Thought Language (`v1.1.0`)
 
 [English](../README.md) | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | **한국어** | [Español](README.es.md) | [Français](README.fr.md) | [Português (BR)](README.pt-BR.md) | [Русский](README.ru.md) | [العربية](README.ar.md)
 
@@ -50,9 +50,9 @@ cd antigravity-thought-language
 - **Antigravity 표시 언어 자동 추적 ＋ 우측 상단 지구본(`🌐`)으로 45+ 언어 즉시 전환**:
   - 오버레이와 사이드카의 모든 버튼, 제목, 툴팁은 Antigravity의 현재 UI 언어(한국어, 영어, 번체/간체 중국어, 일본어, 스페인어, 프랑스어, 독일어, 포르투갈어, 러시아어 등 15개 UI 로케일)를 자동으로 따릅니다.
   - 우측 상단 **지구본 아이콘(`🌐`)**을 클릭해 **`🌐 Antigravity 언어 따르기`** 또는 **45개 이상의 번역 대상 언어**(아랍어, 히브리어, 페르시아어, 우르두어 등 RTL 완벽 지원)로 깜빡임 없이 제자리에서 재번역할 수 있습니다.
-- **120fps 외부 및 Level-2 중첩 서브 스크롤러 추적 ＋ 멀티모니터 혼합 DPI**:
+- **Native VSync (144Hz / 165Hz / 240Hz+) 외부 및 Level-2 중첩 서브 스크롤러 추적 ＋ 멀티모니터 혼합 DPI**:
   - **오버레이 내부 휠 스크롤**: 번역 본문을 독립적으로 스크롤합니다(`Ctrl + 휠` 또는 `A-` / `A+`로 글꼴 크기 조절 및 자동 저장).
-  - **오버레이 외부 휠 스크롤**: `Render` 우선순위 120fps 6-동심 앵커(Micro / Near / Far 및 모션 우선 모호성 해소)를 통해 **외부 메인 채팅**뿐만 아니라 펼쳐진 도구 그룹(`Explored files...`) 안의 **Level-2 중첩 서브 스크롤러**까지 물리 1픽셀 단위로 추적하며, 상단 바·서브 스크롤러 경계·하단 입력창에서 부드럽게 클리핑합니다.
+  - **오버레이 외부 휠 스크롤**: 전용 컴파일 C# `DwmFlush()` 하드웨어 VSync 스레드(`120Hz / 144Hz / 165Hz / 240Hz+`) 및 6-동심 앵커(Micro / Near / Far 및 모션 우선 모호성 해소)를 통해 **외부 메인 채팅**뿐만 아니라 펼쳐진 도구 그룹(`Explored files...`) 안의 **Level-2 중첩 서브 스크롤러**까지 물리 1픽셀 단위로 추적하며, 상단 바·서브 스크롤러 경계·하단 입력창에서 부드럽게 클리핑합니다.
   - **`고정`** 버튼(또는 헤더 드래그)으로 화면 고정, `Esc` 또는 `✕`로 닫기를 지원하며, **`Per-Monitor DPI v2`**로 혼합 DPI 멀티모니터(음수 좌표 보조 모니터 포함)를 네이티브 지원합니다.
 - **미니멀 내장 번역 패널 및 다중 엔진 지원**:
   - Antigravity 우측 보조 패널에서 `+`를 눌러 **Thought Language**를 열면 원클릭 **`⚡ 최신 사고 번역`**과 자유 텍스트 붙여넣기 번역(`Ctrl + Enter`)을 사용할 수 있습니다.

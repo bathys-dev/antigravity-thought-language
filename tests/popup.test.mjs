@@ -211,6 +211,17 @@ test('WPF popup_host.ps1 boots in STA mode, handles show/update JSON-RPC, and ex
     const cls = await waitFor((m) => m.type === 'selftest_classifier_result');
     assert.equal(cls.ok, true, `Thought block classifier self-test failed: ${cls.detail}`);
 
+    child.stdin.write('{"cmd":"selftest_vsync"}\n');
+    const vsync = await waitFor((m) => m.type === 'selftest_vsync_result');
+    assert.equal(vsync.ok, true, `Native DWM VSync self-test failed: ${vsync.detail}`);
+    assert.ok(
+      vsync.monitorHz >= 60 && vsync.monitorHz <= 360,
+      `Expected detected monitor refresh rate in [60..360], got ${vsync.monitorHz}`,
+    );
+    assert.equal(vsync.trackerOk, true);
+    assert.equal(vsync.threadStoppedClean, true);
+    assert.equal(vsync.highResReleased, true);
+
     // Verify Globe language picker, localized tooltips, searching/unmatched strings, and arrow-free header title
     const enBundle = buildResolvedUiBundle('en', 'es');
     child.stdin.write(

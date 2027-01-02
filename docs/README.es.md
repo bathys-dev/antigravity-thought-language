@@ -1,4 +1,4 @@
-# Antigravity Thought Language (`v1.0.0`)
+# Antigravity Thought Language (`v1.1.0`)
 
 [English](../README.md) | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | **Español** | [Français](README.fr.md) | [Português (BR)](README.pt-BR.md) | [Русский](README.ru.md) | [العربية](README.ar.md)
 
@@ -50,9 +50,9 @@ cd antigravity-thought-language
 - **Interfaz sincronizada con Antigravity + selector de globo (`🌐`) para más de 45 idiomas**:
   - Todos los botones, títulos y sugerencias siguen automáticamente el idioma activo de Antigravity (15 idiomas de interfaz, incluidos español, inglés, chino tradicional/simplificado, japonés, coreano, francés, alemán, portugués, ruso, etc.).
   - Pulse el **icono del globo (`🌐`)** arriba a la derecha para cambiar al instante entre **`🌐 Seguir Antigravity`** y **más de 45 idiomas de traducción** (incluidos árabe, hebreo, persa y urdu con diseño RTL) sin parpadeos.
-- **Seguimiento a 120fps del chat principal y subcontenedores anidados Level-2 + DPI mixto**:
+- **Seguimiento Native VSync (144Hz / 165Hz / 240Hz+) del chat principal y subcontenedores anidados Level-2 + DPI mixto**:
   - **Rueda dentro de la superposición**: Desplaza el texto traducido de forma independiente (`Ctrl + Rueda` o `A-` / `A+` ajusta y recuerda el tamaño de fuente).
-  - **Rueda fuera de la superposición**: El seguimiento visual de 6 anclajes concéntricos (Micro / Near / Far con desambiguación por prioridad de movimiento) a 120fps (`Render`) mantiene precisión de 1 píxel físico tanto al desplazar el **chat exterior** como **subcontenedores anidados Level-2** (`Explored files...`), recortando suavemente en bordes superiores, límites del subcontenedor y cuadro de entrada inferior.
+  - **Rueda fuera de la superposición**: El hilo compilado en C# sincronizado por hardware con `DwmFlush()` (`120Hz / 144Hz / 165Hz / 240Hz+`) y 6 anclajes concéntricos (Micro / Near / Far con desambiguación por prioridad de movimiento) mantiene precisión de 1 píxel físico tanto al desplazar el **chat exterior** como **subcontenedores anidados Level-2** (`Explored files...`), recortando suavemente en bordes superiores, límites del subcontenedor y cuadro de entrada inferior.
   - Pulse **`Fijar`** (o arrastre el encabezado) para anclar en pantalla; `Esc` o `✕` para cerrar; soporte nativo **`Per-Monitor DPI v2`** en configuraciones multimonitor con DPI mixto (incluidos monitores secundarios con coordenadas negativas).
 - **Panel traductor lateral minimalista y múltiples motores**:
   - Abra **Thought Language** con `+` en el panel auxiliar derecho de Antigravity para usar **`⚡ Traducir último`** con un clic o pegar texto libremente (`Ctrl + Enter`).

@@ -1,4 +1,4 @@
-# Antigravity Thought Language (`v1.0.0`)
+# Antigravity Thought Language (`v1.1.0`)
 
 [English](../README.md) | **繁體中文** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Português (BR)](README.pt-BR.md) | [Русский](README.ru.md) | [العربية](README.ar.md)
 
@@ -51,9 +51,9 @@ cd antigravity-thought-language
 - **執行期介面跟隨 Antigravity ＋ 右上角地球（`🌐`）即時切換 45+ 種目標語言**：
   - 覆蓋層與側邊面板的所有按鈕、標題與提示字（Tooltips）自動跟隨 Antigravity 當前介面語言（支援繁中、簡中、英、日、韓、西、法、德、葡、俄等 15 種介面語系）。
   - 點擊右上角 **地球圖示（`🌐`）** 即可隨時切換 **`🌐 跟隨 Antigravity`** 或 **45+ 種翻譯目標語言**（支援阿拉伯文、希伯來文、波斯文、烏都文等 RTL 排版），並於原地無閃爍重新翻譯。
-- **120fps 外層與巢狀子捲軸雙層跟隨 ＋ 跨螢幕混合 DPI**：
+- **Native VSync (144Hz / 165Hz / 240Hz+) 外層與巢狀子捲軸雙層跟隨 ＋ 跨螢幕混合 DPI**：
   - **滑鼠在框內滾動**：獨立捲動譯文內文（`Ctrl + 滾輪` 或 `A-` / `A+` 可無段縮放並自動記憶字級）。
-  - **滑鼠在框外滾動**：以 `Render` 優先級 120fps 6 同心錨點（Micro / Near / Far 搭配動態優先消歧）達成 1 物理像素級緊貼追蹤，無論捲動**外層主對話**或展開工具群組（`Explored files...`）內的 **Level-2 巢狀子捲軸**皆能即時跟隨，並於頂欄、子捲軸上下緣與底部輸入框自動平滑裁切。
+  - **滑鼠在框外滾動**：以專屬編譯 C# `DwmFlush()` 硬體 VSync 執行緒（`120Hz / 144Hz / 165Hz / 240Hz+`）搭配 6 同心錨點（Micro / Near / Far 動態優先消歧）達成 1 物理像素級緊貼追蹤，無論捲動**外層主對話**或展開工具群組（`Explored files...`）內的 **Level-2 巢狀子捲軸**皆能即時跟隨，並於頂欄、子捲軸上下緣與底部輸入框自動平滑裁切。
   - 點擊 **「釘選」**（或拖曳標題列）可固定於畫面對照；按 `Esc` 或 `✕` 即可關閉；原生支援 **`Per-Monitor DPI v2`** 跨螢幕混合縮放（含負座標副螢幕）。
 - **極簡內嵌翻譯面板與多引擎切換**：
   - 於 Antigravity 右側輔助面板按 `+` 開啟 **Thought Language**，支援一鍵 **`⚡ 翻譯最新思考`** 與自由貼上翻譯（`Ctrl + Enter`）。

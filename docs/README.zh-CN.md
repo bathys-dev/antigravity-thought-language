@@ -1,4 +1,4 @@
-# Antigravity Thought Language (`v1.0.0`)
+# Antigravity Thought Language (`v1.1.0`)
 
 [English](../README.md) | [繁體中文](README.zh-TW.md) | **简体中文** | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Português (BR)](README.pt-BR.md) | [Русский](README.ru.md) | [العربية](README.ar.md)
 
@@ -51,9 +51,9 @@ cd antigravity-thought-language
 - **运行时界面跟随 Antigravity ＋ 右上角地球（`🌐`）即时切换 45+ 种目标语言**：
   - 覆盖层与侧边面板的所有按钮、标题与提示词（Tooltips）自动跟随 Antigravity 当前界面语言（支持简中、繁中、英、日、韩、西、法、德、葡、俄等 15 种界面语系）。
   - 点击右上角 **地球图标（`🌐`）** 即可随时切换 **`🌐 跟随 Antigravity`** 或 **45+ 种翻译目标语言**（支持阿拉伯语、希伯来语、波斯语、乌尔都语等 RTL 排版），并在原地无闪烁重新翻译。
-- **120fps 外层与嵌套子滚动条双层跟随 ＋ 跨屏幕混合 DPI**：
+- **Native VSync (144Hz / 165Hz / 240Hz+) 外层与嵌套子滚动条双层跟随 ＋ 跨屏幕混合 DPI**：
   - **鼠标在框内滚动**：独立滚动译文正文（`Ctrl + 滚轮` 或 `A-` / `A+` 可无级缩放并自动记忆字号）。
-  - **鼠标在框外滚动**：以 `Render` 优先级 120fps 6 同心锚点（Micro / Near / Far 搭配动态优先消歧）达成 1 物理像素级紧贴追踪，无论滚动**外层主对话**或展开工具组（`Explored files...`）内的 **Level-2 嵌套子滚动条**皆能即时跟随，并在顶栏、子滚动条上下缘与底部输入框自动平滑裁切。
+  - **鼠标在框外滚动**：以专属编译 C# `DwmFlush()` 硬件 VSync 线程（`120Hz / 144Hz / 165Hz / 240Hz+`）搭配 6 同心锚点（Micro / Near / Far 动态优先消歧）达成 1 物理像素级紧贴追踪，无论滚动**外层主对话**或展开工具组（`Explored files...`）内的 **Level-2 嵌套子滚动条**皆能即时跟随，并在顶栏、子滚动条上下缘与底部输入框自动平滑裁切。
   - 点击 **“钉选”**（或拖拽标题栏）可固定于屏幕对照；按 `Esc` 或 `✕` 即可关闭；原生支持 **`Per-Monitor DPI v2`** 跨屏幕混合缩放（含负坐标副屏幕）。
 - **极简内嵌翻译面板与多引擎切换**：
   - 在 Antigravity 右侧辅助面板按 `+` 打开 **Thought Language**，支持一键 **`⚡ 翻译最新思考`** 与自由粘贴翻译（`Ctrl + Enter`）。

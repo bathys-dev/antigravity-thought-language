@@ -1,4 +1,4 @@
-# Antigravity Thought Language (`v1.0.0`)
+# Antigravity Thought Language (`v1.1.0`)
 
 **English** | [繁體中文](docs/README.zh-TW.md) | [简体中文](docs/README.zh-CN.md) | [日本語](docs/README.ja.md) | [한국어](docs/README.ko.md) | [Español](docs/README.es.md) | [Français](docs/README.fr.md) | [Português (BR)](docs/README.pt-BR.md) | [Русский](docs/README.ru.md) | [العربية](docs/README.ar.md)
 
@@ -50,9 +50,9 @@ cd antigravity-thought-language
 - **Runtime UI Follows Antigravity + 45+ Target Languages via Globe (`🌐`)**:
   - All overlay and sidecar buttons, headers, and tooltips automatically follow Antigravity's active display language (15 localized UI locales including `en`, `zh-TW`, `zh-CN`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`, etc.).
   - Click the top-right **Globe (`🌐`)** icon to switch between **`🌐 Follow Antigravity`** and **45+ translation target languages** (supporting Arabic, Hebrew, Persian, Urdu, and other RTL scripts) with zero-flicker in-place re-translation.
-- **120fps Outer & Nested Level-2 Sub-Scroller Tracking + Mixed-DPI**:
+- **Native VSync (144Hz / 165Hz / 240Hz+) Outer & Nested Level-2 Sub-Scroller Tracking + Mixed-DPI**:
   - **Scroll inside the overlay**: Independently scrolls the translated body (`Ctrl + Wheel` or `A-` / `A+` zooms and remembers font size).
-  - **Scroll outside the overlay**: `Render`-priority 120fps 6-anchor tracking (Micro / Near / Far concentric anchors with motion-priority disambiguation) locks at 1-physical-pixel accuracy whether scrolling the **outer main chat** or a **Level-2 nested sub-scroller** inside an expanded tool group (`Explored files...`), smoothly clipping at top chrome, sub-scroller edges, and the bottom composer.
+  - **Scroll outside the overlay**: Dedicated compiled C# `DwmFlush()` hardware-VSync 6-anchor tracking (`120Hz / 144Hz / 165Hz / 240Hz+`, Micro / Near / Far concentric anchors with motion-priority disambiguation) locks at 1-physical-pixel accuracy whether scrolling the **outer main chat** or a **Level-2 nested sub-scroller** inside an expanded tool group (`Explored files...`), smoothly clipping at top chrome, sub-scroller edges, and the bottom composer.
   - Click **`Pin`** (or drag the header bar) to detach and pin on screen; press `Esc` or `✕` to close; natively supports **`Per-Monitor DPI v2`** across mixed-DPI multi-monitor setups (including negative-coordinate secondary monitors).
 - **Minimal Embedded Sidecar Translator & Multi-Engine Support**:
   - Open **Thought Language** from `+` in Antigravity's right auxiliary pane for one-click **`⚡ Translate Latest`** or free-form paste translation (`Ctrl + Enter`).

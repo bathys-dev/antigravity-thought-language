@@ -91,6 +91,93 @@ namespace Win32 {
         public int MaxContrast;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    internal struct MONITORINFOEXW {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szDevice;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    internal struct DEVMODEW {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmDeviceName;
+        public ushort dmSpecVersion;
+        public ushort dmDriverVersion;
+        public ushort dmSize;
+        public ushort dmDriverExtra;
+        public uint dmFields;
+        public int dmPositionX;
+        public int dmPositionY;
+        public uint dmDisplayOrientation;
+        public uint dmDisplayFixedOutput;
+        public short dmColor;
+        public short dmDuplex;
+        public short dmYResolution;
+        public short dmTTOption;
+        public short dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmFormName;
+        public ushort dmLogPixels;
+        public uint dmBitsPerPel;
+        public uint dmPelsWidth;
+        public uint dmPelsHeight;
+        public uint dmDisplayFlags;
+        public uint dmDisplayFrequency;
+        public uint dmICMMethod;
+        public uint dmICMIntent;
+        public uint dmMediaType;
+        public uint dmDitherType;
+        public uint dmReserved1;
+        public uint dmReserved2;
+        public uint dmPanningWidth;
+        public uint dmPanningHeight;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct BITMAPINFOHEADER {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct BITMAPINFO {
+        public BITMAPINFOHEADER bmiHeader;
+        public uint bmiColors;
+    }
+
+    public sealed class PendingUiFrame {
+        // ActionKind: 0 = None, 1 = Dismiss, 2 = ShowAt, 3 = UpdateClip, 4 = HideOffscreen
+        public int ActionKind;
+        public int BoxLeft;
+        public int BoxTop;
+        public int BoxWidth;
+        public int BoxHeight;
+        public int ClipTopPx;
+        public int ClipBotPx;
+    }
+
+    public sealed class OverlayCoordsSnapshot {
+        public bool Valid;
+        public int Left;
+        public int Top;
+        public int Width;
+        public int Height;
+        public long LastMotionMs;
+    }
+
     public static class NativeClipPopup {
         [DllImport("user32.dll")]
         public static extern uint GetClipboardSequenceNumber();
@@ -140,23 +227,107 @@ namespace Win32 {
         [DllImport("user32.dll")]
         public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
 
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFOEXW lpmi);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool EnumDisplaySettingsW(string lpszDeviceName, int iModeNum, ref DEVMODEW lpDevMode);
+
         [DllImport("shcore.dll")]
         public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmFlush();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint iUsage, out IntPtr ppvBits, IntPtr hSection, uint dwOffset);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteObject(IntPtr hObject);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool BitBlt(IntPtr hdcDest, int nXDest, int nYDest, int nWidth, int nHeight, IntPtr hdcSrc, int nXSrc, int nYSrc, int dwRop);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool GdiFlush();
+
+        [DllImport("winmm.dll")]
+        private static extern uint timeBeginPeriod(uint uPeriod);
+
+        [DllImport("winmm.dll")]
+        private static extern uint timeEndPeriod(uint uPeriod);
+
+        private const int SRCCOPY = 0x00CC0020;
 
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TOPMOST = 0x00000008;
         private const uint GA_ROOT = 2;
+        private const uint MONITOR_DEFAULTTOPRIMARY = 1;
         private const uint MONITOR_DEFAULTTONEAREST = 2;
+        private const int ENUM_CURRENT_SETTINGS = -1;
         private const uint SWP_NOSIZE = 0x0001;
         private const uint SWP_NOZORDER = 0x0004;
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_SHOWWINDOW = 0x0040;
+        private const uint SWP_ASYNCWINDOWPOS = 0x4000;
         private const int VK_ESCAPE = 0x1B;
 
+        private static readonly DateTime _unixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         private static readonly ConcurrentQueue<string> _q = new ConcurrentQueue<string>();
         public static volatile bool IsEof = false;
 
-        // Scroll-following tracker state (reused across frames with zero per-frame allocations)
+        // Thread synchronization locks (zero WPF DependencyObject access from C# background thread)
+        private static readonly object _trackLock = new object();
+        private static readonly object _stateLock = new object();
+        private static readonly object _threadLifeLock = new object();
+        private static readonly object _escLock = new object();
+
+        // Dedicated High-Refresh-Rate DWM VSync Tracking Thread state (0.00% CPU wait handle when idle/paused/pinned)
+        private static readonly ManualResetEvent _bgWakeEvent = new ManualResetEvent(false);
+        private static Thread _bgThread = null;
+        private static volatile bool _bgThreadStop = false;
+        private static volatile bool _bgLoopEnabled = false;
+        private static volatile bool _bgLoopPaused = false;
+        private static volatile bool _highResTimerActive = false;
+        private static volatile int _monitorHz = 120;
+
+        private static uint _stateEpoch = 0;
+        private static IntPtr _popupHwnd = IntPtr.Zero;
+        private static int _selfPid = 0;
+        private static bool _physicallyVisible = false;
+        private static bool _logicalVis = false;
+        private static bool _showPendingInUi = false;
+        private static int _curLeft = 0;
+        private static int _curTop = 0;
+        private static int _curW = 0;
+        private static int _curH = 0;
+        private static int _lastClipTopPx = -1;
+        private static int _lastClipBotPx = -1;
+        private static int _lostFrames = 0;
+        private static bool _isOffscreen = false;
+        private static long _offscreenSinceMs = 0;
+        private static long _lastMotionBgMs = 0;
+        private static PendingUiFrame _pendingFrame = null;
+
+        // Scroll-following tracker state (guarded by _trackLock; reused across frames with zero per-frame allocations)
         private static bool _trackerActive = false;
         private static IntPtr _targetHwnd = IntPtr.Zero;
         private static uint _targetPid = 0;
@@ -195,7 +366,12 @@ namespace Win32 {
         private static AnchorPatch _anchorBelowFar = null;
         private static AnchorPatch _anchorSelf = null;
 
-        private static Bitmap _trackBmp = null;
+        private static IntPtr _memDc = IntPtr.Zero;
+        private static IntPtr _dibBmp = IntPtr.Zero;
+        private static IntPtr _oldBmp = IntPtr.Zero;
+        private static IntPtr _dibBits = IntPtr.Zero;
+        private static int _dibW = 0;
+        private static int _dibH = 0;
         private static byte[] _rawBuf = null;
         private static byte[] _lumCurr = null;
         private static byte[] _lumPrev = null;
@@ -223,11 +399,17 @@ namespace Win32 {
             return _q.TryDequeue(out line) ? line : null;
         }
 
+        private static long NowUtcMs() {
+            return (long)(DateTime.UtcNow - _unixEpoch).TotalMilliseconds;
+        }
+
         public static bool WasEscapePressed() {
-            bool down = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
-            bool edge = down && !_prevEscDown;
-            _prevEscDown = down;
-            return edge;
+            lock (_escLock) {
+                bool down = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+                bool edge = down && !_prevEscDown;
+                _prevEscDown = down;
+                return edge;
+            }
         }
 
         public static bool EnablePerMonitorDpiV2() {
@@ -279,16 +461,64 @@ namespace Win32 {
             SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
 
-        public static void MoveOverlayPhysical(IntPtr hwnd, int x, int y) {
+        public static void MoveOverlayPhysicalAsync(IntPtr hwnd, int x, int y) {
             if (hwnd == IntPtr.Zero) return;
-            SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
+
+        public static int GetMonitorRefreshHz(IntPtr hwnd) {
+            try {
+                IntPtr hMon = IntPtr.Zero;
+                if (hwnd != IntPtr.Zero && IsWindow(hwnd)) {
+                    hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                } else {
+                    try {
+                        Point cp = Cursor.Position;
+                        POINT mp = new POINT { X = cp.X, Y = cp.Y };
+                        hMon = MonitorFromPoint(mp, MONITOR_DEFAULTTOPRIMARY);
+                    } catch {
+                        hMon = MonitorFromWindow(IntPtr.Zero, MONITOR_DEFAULTTOPRIMARY);
+                    }
+                }
+
+                string devName = null;
+                if (hMon != IntPtr.Zero) {
+                    MONITORINFOEXW mi = new MONITORINFOEXW();
+                    mi.cbSize = Marshal.SizeOf(typeof(MONITORINFOEXW));
+                    if (GetMonitorInfoW(hMon, ref mi) && !string.IsNullOrEmpty(mi.szDevice)) {
+                        devName = mi.szDevice;
+                    }
+                }
+
+                DEVMODEW dm = new DEVMODEW();
+                dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODEW));
+                bool ok = false;
+                if (devName != null) {
+                    ok = EnumDisplaySettingsW(devName, ENUM_CURRENT_SETTINGS, ref dm);
+                }
+                if (!ok) {
+                    dm = new DEVMODEW();
+                    dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODEW));
+                    ok = EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, ref dm);
+                }
+                if (ok) {
+                    int hz = (int)dm.dmDisplayFrequency;
+                    if (hz <= 1) return 120;
+                    if (hz < 60) return 60;
+                    if (hz > 360) return 360;
+                    return hz;
+                }
+            } catch {}
+            return 120;
         }
 
         public static bool HasActiveTracker() {
-            return _trackerActive && _targetHwnd != IntPtr.Zero && IsWindow(_targetHwnd);
+            lock (_trackLock) {
+                return _trackerActive && _targetHwnd != IntPtr.Zero && IsWindow(_targetHwnd);
+            }
         }
 
-        public static void ResetTracker() {
+        private static void ResetTrackerCore() {
             _trackerActive = false;
             _targetHwnd = IntPtr.Zero;
             _targetPid = 0;
@@ -307,6 +537,537 @@ namespace Win32 {
             _hasSubBot = false;
             _subTopLocal = 0;
             _subBotLocal = 0;
+            ReleaseCaptureGdiCore();
+        }
+
+        public static void ResetTracker() {
+            lock (_trackLock) {
+                ResetTrackerCore();
+            }
+        }
+
+        private static void EnqueueDismissLocked() {
+            _bgLoopEnabled = false;
+            _logicalVis = false;
+            _showPendingInUi = false;
+            _isOffscreen = false;
+            _pendingFrame = new PendingUiFrame { ActionKind = 1 };
+            _bgWakeEvent.Reset();
+        }
+
+        public static void SetOverlayLoopState(
+            IntPtr popupHwnd, int selfPid,
+            bool loopEnabled, bool loopPaused, bool isVisible,
+            int curLeft, int curTop, int curW, int curH,
+            bool resetClipCache
+        ) {
+            bool shouldEnsureThread = false;
+            lock (_stateLock) {
+                _stateEpoch++;
+                _popupHwnd = popupHwnd;
+                _selfPid = selfPid;
+                _bgLoopEnabled = loopEnabled;
+                _bgLoopPaused = loopPaused;
+                _physicallyVisible = isVisible;
+                _logicalVis = isVisible;
+                _showPendingInUi = false;
+                _curLeft = curLeft;
+                _curTop = curTop;
+                _curW = curW;
+                _curH = curH;
+                if (resetClipCache) {
+                    _pendingFrame = null;
+                    _lostFrames = 0;
+                    _isOffscreen = false;
+                    _offscreenSinceMs = 0;
+                    if (isVisible && curH > 0) {
+                        _lastClipTopPx = 0;
+                        _lastClipBotPx = curH;
+                    } else {
+                        _lastClipTopPx = -1;
+                        _lastClipBotPx = -1;
+                    }
+                }
+                if (loopEnabled && !loopPaused) {
+                    _lastMotionBgMs = NowUtcMs();
+                    _bgWakeEvent.Set();
+                    shouldEnsureThread = true;
+                } else {
+                    _bgWakeEvent.Reset();
+                }
+            }
+            if (shouldEnsureThread) {
+                StartNativeTrackThread();
+            }
+        }
+
+        public static void PauseOverlayLoop(bool paused) {
+            bool shouldEnsureThread = false;
+            lock (_stateLock) {
+                _stateEpoch++;
+                _bgLoopPaused = paused;
+                if (_bgLoopEnabled && !_bgLoopPaused) {
+                    _lastMotionBgMs = NowUtcMs();
+                    _bgWakeEvent.Set();
+                    shouldEnsureThread = true;
+                } else {
+                    _bgWakeEvent.Reset();
+                }
+            }
+            if (shouldEnsureThread) {
+                StartNativeTrackThread();
+            }
+        }
+
+        public static PendingUiFrame ConsumePendingUiFrame() {
+            lock (_stateLock) {
+                PendingUiFrame f = _pendingFrame;
+                _pendingFrame = null;
+                return f;
+            }
+        }
+
+        public static void ConfirmUiHidden() {
+            lock (_stateLock) {
+                if (!_logicalVis) {
+                    _physicallyVisible = false;
+                }
+            }
+        }
+
+        public static void ConfirmUiShown(int shownLeft, int shownTop, int shownW, int shownH, int clipTopPx, int clipBotPx) {
+            bool needSnapMove = false;
+            IntPtr moveHwnd = IntPtr.Zero;
+            int snapX = 0;
+            int snapY = 0;
+            lock (_stateLock) {
+                _showPendingInUi = false;
+                if (_logicalVis) {
+                    _physicallyVisible = true;
+                    _isOffscreen = false;
+                    _curW = shownW;
+                    _curH = shownH;
+                    if (_lastClipTopPx < 0) _lastClipTopPx = clipTopPx;
+                    if (_lastClipBotPx < 0) _lastClipBotPx = clipBotPx;
+                    if ((_curLeft != shownLeft || _curTop != shownTop) && _popupHwnd != IntPtr.Zero && _bgLoopEnabled && !_bgLoopPaused) {
+                        needSnapMove = true;
+                        moveHwnd = _popupHwnd;
+                        snapX = _curLeft;
+                        snapY = _curTop;
+                    }
+                }
+            }
+            if (needSnapMove) {
+                MoveOverlayPhysicalAsync(moveHwnd, snapX, snapY);
+            }
+        }
+
+        public static OverlayCoordsSnapshot GetCurrentOverlayCoords() {
+            lock (_stateLock) {
+                var snap = new OverlayCoordsSnapshot();
+                snap.Valid = (_curW > 0 && _curH > 0);
+                snap.Left = _curLeft;
+                snap.Top = _curTop;
+                snap.Width = _curW;
+                snap.Height = _curH;
+                snap.LastMotionMs = _lastMotionBgMs;
+                return snap;
+            }
+        }
+
+        public static bool IsNativeTrackThreadAlive() {
+            lock (_threadLifeLock) {
+                return _bgThread != null && _bgThread.IsAlive;
+            }
+        }
+
+        public static bool IsHighResTimerActive() {
+            return _highResTimerActive;
+        }
+
+        public static void StartNativeTrackThread() {
+            lock (_threadLifeLock) {
+                if (_bgThread != null && _bgThread.IsAlive) return;
+                _bgThreadStop = false;
+                _bgThread = new Thread(NativeTrackThreadMain);
+                _bgThread.IsBackground = true;
+                _bgThread.Name = "ThoughtOverlayVSyncTracker";
+                _bgThread.Start();
+            }
+        }
+
+        public static bool StopNativeTrackThread() {
+            Thread t = null;
+            lock (_threadLifeLock) {
+                t = _bgThread;
+                if (t != null) {
+                    _bgThreadStop = true;
+                    lock (_stateLock) {
+                        _stateEpoch++;
+                        _bgLoopEnabled = false;
+                        _bgLoopPaused = false;
+                        _pendingFrame = null;
+                        _bgWakeEvent.Set();
+                    }
+                }
+            }
+            bool joined = true;
+            if (t != null) {
+                try {
+                    if (t.IsAlive && Thread.CurrentThread != t) {
+                        joined = t.Join(600);
+                    }
+                } catch {}
+                lock (_threadLifeLock) {
+                    if (_bgThread == t && !t.IsAlive) {
+                        _bgThread = null;
+                    }
+                }
+            }
+            lock (_trackLock) {
+                ReleaseCaptureGdiCore();
+            }
+            return joined;
+        }
+
+        private static void NativeTrackThreadMain() {
+            bool highResHeld = false;
+            Stopwatch frameSw = Stopwatch.StartNew();
+            long lastHzCheckMs = 0;
+
+            try {
+                while (!_bgThreadStop) {
+                    uint snapEpoch = 0;
+                    IntPtr snapPopupHwnd = IntPtr.Zero;
+                    int snapSelfPid = 0;
+                    bool snapPhysVis = false;
+                    bool snapLogicalVis = false;
+                    int snapTop = 0;
+                    int snapH = 0;
+                    bool shouldRun = false;
+
+                    lock (_stateLock) {
+                        if (_bgThreadStop) break;
+                        if (_bgLoopEnabled && !_bgLoopPaused) {
+                            shouldRun = true;
+                            snapEpoch = _stateEpoch;
+                            snapPopupHwnd = _popupHwnd;
+                            snapSelfPid = _selfPid;
+                            snapPhysVis = _physicallyVisible;
+                            snapLogicalVis = _logicalVis;
+                            snapTop = _curTop;
+                            snapH = _curH;
+                        } else {
+                            _bgWakeEvent.Reset();
+                        }
+                    }
+
+                    if (!shouldRun) {
+                        if (highResHeld) {
+                            try { timeEndPeriod(1); } catch {}
+                            highResHeld = false;
+                            _highResTimerActive = false;
+                        }
+                        if (_bgThreadStop) break;
+                        _bgWakeEvent.WaitOne();
+                        frameSw.Restart();
+                        continue;
+                    }
+
+                    IntPtr activeTargetHwnd = IntPtr.Zero;
+                    bool hasTracker = false;
+                    lock (_trackLock) {
+                        activeTargetHwnd = _targetHwnd;
+                        hasTracker = (_trackerActive && _targetHwnd != IntPtr.Zero && IsWindow(_targetHwnd));
+                    }
+
+                    if (!hasTracker) {
+                        lock (_stateLock) {
+                            if (!_bgThreadStop && snapEpoch == _stateEpoch) {
+                                _bgLoopEnabled = false;
+                                _bgWakeEvent.Reset();
+                            }
+                        }
+                        if (highResHeld) {
+                            try { timeEndPeriod(1); } catch {}
+                            highResHeld = false;
+                            _highResTimerActive = false;
+                        }
+                        continue;
+                    }
+
+                    long nowMs = NowUtcMs();
+                    if ((nowMs - lastHzCheckMs) >= 1000L) {
+                        IntPtr hzHwnd = (activeTargetHwnd != IntPtr.Zero) ? activeTargetHwnd : snapPopupHwnd;
+                        _monitorHz = GetMonitorRefreshHz(hzHwnd);
+                        lastHzCheckMs = nowMs;
+                    }
+
+                    if (snapLogicalVis && IsAntigravityForeground(snapSelfPid)) {
+                        if (WasEscapePressed()) {
+                            lock (_stateLock) {
+                                if (!_bgThreadStop && snapEpoch == _stateEpoch && _bgLoopEnabled) {
+                                    EnqueueDismissLocked();
+                                }
+                            }
+                            continue;
+                        }
+                    }
+
+                    TrackStepResult tr;
+                    double trackerScale;
+                    lock (_trackLock) {
+                        tr = TrackStepCore(snapPopupHwnd, snapPhysVis, snapTop, snapTop + snapH);
+                        trackerScale = _scale;
+                    }
+
+                    nowMs = NowUtcMs();
+
+                    if (tr.Status == 2) {
+                        if (highResHeld) {
+                            try { timeEndPeriod(1); } catch {}
+                            highResHeld = false;
+                            _highResTimerActive = false;
+                        }
+                        Thread.Sleep(30);
+                        frameSw.Restart();
+                        continue;
+                    }
+
+                    double ws = (snapPopupHwnd != IntPtr.Zero) ? GetWindowDpiScale(snapPopupHwnd) : 0.0;
+                    double effScale = (ws >= 0.75) ? Math.Max(1.0, ws) : Math.Max(1.0, trackerScale);
+                    int minVisPx = (int)(18.0 * effScale);
+
+                    bool doAsyncMove = false;
+                    IntPtr moveHwnd = IntPtr.Zero;
+                    int moveX = 0;
+                    int moveY = 0;
+                    long motionMsSnap = 0;
+                    bool stillActiveAfterStep = false;
+                    bool targetMinimized = false;
+                    int lostFramesSnap = 0;
+
+                    lock (_stateLock) {
+                        if (!_bgThreadStop && _bgLoopEnabled && !_bgLoopPaused && snapEpoch == _stateEpoch) {
+                            stillActiveAfterStep = true;
+                            if (tr.Status == 0) {
+                                EnqueueDismissLocked();
+                                stillActiveAfterStep = false;
+                            } else if (tr.Status == 1) {
+                                targetMinimized = true;
+                                if (_logicalVis) {
+                                    _logicalVis = false;
+                                    _showPendingInUi = false;
+                                    _isOffscreen = true;
+                                    _offscreenSinceMs = nowMs;
+                                    _lastClipTopPx = -1;
+                                    _lastClipBotPx = -1;
+                                    _pendingFrame = new PendingUiFrame { ActionKind = 4 };
+                                }
+                            } else if (tr.Status == 3) {
+                                _lostFrames++;
+                                if (_logicalVis && _lostFrames >= 2) {
+                                    _logicalVis = false;
+                                    _showPendingInUi = false;
+                                    _isOffscreen = true;
+                                    _offscreenSinceMs = nowMs;
+                                    _lastClipTopPx = -1;
+                                    _lastClipBotPx = -1;
+                                    _pendingFrame = new PendingUiFrame { ActionKind = 4 };
+                                } else if (_isOffscreen && (nowMs - _offscreenSinceMs) > 60000L) {
+                                    EnqueueDismissLocked();
+                                    stillActiveAfterStep = false;
+                                }
+                            } else if (tr.Status == 4) {
+                                _lostFrames = 0;
+                                int boxTop = tr.BoxTop;
+                                int boxBot = tr.BoxTop + tr.BoxHeight;
+                                int visTop = Math.Max(boxTop, tr.ViewportTop);
+                                int visBot = Math.Min(boxBot, tr.ViewportBottom);
+
+                                if ((visBot - visTop) < minVisPx) {
+                                    _curLeft = tr.BoxLeft;
+                                    _curTop = tr.BoxTop;
+                                    if (tr.Moved) _lastMotionBgMs = nowMs;
+                                    if (_logicalVis) {
+                                        _logicalVis = false;
+                                        _showPendingInUi = false;
+                                        if (!_isOffscreen) {
+                                            _isOffscreen = true;
+                                            _offscreenSinceMs = nowMs;
+                                        }
+                                        _lastClipTopPx = -1;
+                                        _lastClipBotPx = -1;
+                                        _pendingFrame = new PendingUiFrame {
+                                            ActionKind = 4,
+                                            BoxLeft = tr.BoxLeft,
+                                            BoxTop = tr.BoxTop,
+                                            BoxWidth = tr.BoxWidth,
+                                            BoxHeight = tr.BoxHeight
+                                        };
+                                    } else if (!_isOffscreen) {
+                                        _isOffscreen = true;
+                                        _offscreenSinceMs = nowMs;
+                                    }
+                                } else {
+                                    int clipTopPx = Math.Max(0, tr.ViewportTop - boxTop);
+                                    int clipBotPx = Math.Min(tr.BoxHeight, tr.ViewportBottom - boxTop);
+
+                                    if (_logicalVis) {
+                                        bool posChanged = (tr.BoxLeft != _curLeft) || (tr.BoxTop != _curTop);
+                                        _curLeft = tr.BoxLeft;
+                                        _curTop = tr.BoxTop;
+                                        _curW = tr.BoxWidth;
+                                        _curH = tr.BoxHeight;
+                                        if (posChanged || tr.Moved) {
+                                            _lastMotionBgMs = nowMs;
+                                        }
+
+                                        if (_showPendingInUi) {
+                                            if (_pendingFrame != null && _pendingFrame.ActionKind == 2) {
+                                                _pendingFrame.BoxLeft = tr.BoxLeft;
+                                                _pendingFrame.BoxTop = tr.BoxTop;
+                                                _pendingFrame.BoxWidth = tr.BoxWidth;
+                                                _pendingFrame.BoxHeight = tr.BoxHeight;
+                                                _pendingFrame.ClipTopPx = clipTopPx;
+                                                _pendingFrame.ClipBotPx = clipBotPx;
+                                                _lastClipTopPx = clipTopPx;
+                                                _lastClipBotPx = clipBotPx;
+                                            } else if (clipTopPx != _lastClipTopPx || clipBotPx != _lastClipBotPx) {
+                                                _lastClipTopPx = clipTopPx;
+                                                _lastClipBotPx = clipBotPx;
+                                                _pendingFrame = new PendingUiFrame {
+                                                    ActionKind = 3,
+                                                    BoxLeft = tr.BoxLeft,
+                                                    BoxTop = tr.BoxTop,
+                                                    BoxWidth = tr.BoxWidth,
+                                                    BoxHeight = tr.BoxHeight,
+                                                    ClipTopPx = clipTopPx,
+                                                    ClipBotPx = clipBotPx
+                                                };
+                                            }
+                                        } else {
+                                            if (posChanged && _physicallyVisible && _popupHwnd != IntPtr.Zero) {
+                                                doAsyncMove = true;
+                                                moveHwnd = _popupHwnd;
+                                                moveX = tr.BoxLeft;
+                                                moveY = tr.BoxTop;
+                                            }
+                                            if (clipTopPx != _lastClipTopPx || clipBotPx != _lastClipBotPx) {
+                                                _lastClipTopPx = clipTopPx;
+                                                _lastClipBotPx = clipBotPx;
+                                                if (_pendingFrame == null || _pendingFrame.ActionKind == 0 || _pendingFrame.ActionKind == 3) {
+                                                    _pendingFrame = new PendingUiFrame {
+                                                        ActionKind = 3,
+                                                        BoxLeft = tr.BoxLeft,
+                                                        BoxTop = tr.BoxTop,
+                                                        BoxWidth = tr.BoxWidth,
+                                                        BoxHeight = tr.BoxHeight,
+                                                        ClipTopPx = clipTopPx,
+                                                        ClipBotPx = clipBotPx
+                                                    };
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        _logicalVis = true;
+                                        _showPendingInUi = true;
+                                        _isOffscreen = false;
+                                        _curLeft = tr.BoxLeft;
+                                        _curTop = tr.BoxTop;
+                                        _curW = tr.BoxWidth;
+                                        _curH = tr.BoxHeight;
+                                        _lastClipTopPx = clipTopPx;
+                                        _lastClipBotPx = clipBotPx;
+                                        _lastMotionBgMs = nowMs;
+                                        _pendingFrame = new PendingUiFrame {
+                                            ActionKind = 2,
+                                            BoxLeft = tr.BoxLeft,
+                                            BoxTop = tr.BoxTop,
+                                            BoxWidth = tr.BoxWidth,
+                                            BoxHeight = tr.BoxHeight,
+                                            ClipTopPx = clipTopPx,
+                                            ClipBotPx = clipBotPx
+                                        };
+                                    }
+                                }
+                            }
+
+                            motionMsSnap = _lastMotionBgMs;
+                            lostFramesSnap = _lostFrames;
+                        }
+                    }
+
+                    if (doAsyncMove) {
+                        MoveOverlayPhysicalAsync(moveHwnd, moveX, moveY);
+                    }
+
+                    if (!stillActiveAfterStep || _bgThreadStop) {
+                        continue;
+                    }
+
+                    if (targetMinimized) {
+                        if (highResHeld) {
+                            try { timeEndPeriod(1); } catch {}
+                            highResHeld = false;
+                            _highResTimerActive = false;
+                        }
+                        Thread.Sleep(35);
+                        frameSw.Restart();
+                        continue;
+                    }
+
+                    int hz = Math.Max(60, Math.Min(360, _monitorHz));
+                    double vblankMs = 1000.0 / (double)hz;
+                    double postStepMs = (frameSw.ElapsedTicks * 1000.0) / (double)Stopwatch.Frequency;
+                    bool captureSyncedVBlank = (postStepMs >= (vblankMs * 0.55));
+                    bool inActiveMotion = ((nowMs - motionMsSnap) < 850L);
+
+                    if (inActiveMotion) {
+                        if (!highResHeld) {
+                            bool began = false;
+                            try { began = (timeBeginPeriod(1) == 0); } catch {}
+                            if (began) {
+                                highResHeld = true;
+                                _highResTimerActive = true;
+                            }
+                        }
+                        if (!captureSyncedVBlank) {
+                            try { DwmFlush(); } catch {}
+                        }
+                        double minFrameMs = Math.Max(2.0, 800.0 / (double)hz);
+                        double elapsedMs = (frameSw.ElapsedTicks * 1000.0) / (double)Stopwatch.Frequency;
+                        if (elapsedMs < minFrameMs) {
+                            int sleepMs = (int)Math.Ceiling(minFrameMs - elapsedMs);
+                            if (sleepMs > 0) Thread.Sleep(sleepMs);
+                        }
+                    } else {
+                        if (highResHeld) {
+                            try { timeEndPeriod(1); } catch {}
+                            highResHeld = false;
+                            _highResTimerActive = false;
+                        }
+                        int flushes = (hz >= 200) ? 3 : ((hz > 100) ? 2 : 1);
+                        int remFlushes = Math.Max(0, flushes - (captureSyncedVBlank ? 1 : 0));
+                        for (int f = 0; f < remFlushes && !_bgThreadStop && _bgLoopEnabled && !_bgLoopPaused; f++) {
+                            try { DwmFlush(); } catch {}
+                        }
+                        double stationaryFloorMs = (lostFramesSnap >= 8) ? 16.0 : 11.0;
+                        double elapsedMs = (frameSw.ElapsedTicks * 1000.0) / (double)Stopwatch.Frequency;
+                        if (elapsedMs < stationaryFloorMs) {
+                            int sleepMs = (int)Math.Ceiling(stationaryFloorMs - elapsedMs);
+                            if (sleepMs > 0) Thread.Sleep(sleepMs);
+                        }
+                    }
+                    frameSw.Restart();
+                }
+            } finally {
+                if (highResHeld) {
+                    try { timeEndPeriod(1); } catch {}
+                    highResHeld = false;
+                }
+                _highResTimerActive = false;
+            }
         }
 
         private static void EvictAnchorSlot(int slot) {
@@ -333,7 +1094,9 @@ namespace Win32 {
                 GetWindowThreadProcessId(fg, out fgPid);
                 if (fgPid == 0) return false;
                 if ((int)fgPid == selfPid) return true;
-                if (_targetHwnd != IntPtr.Zero && fg == _targetHwnd) return true;
+                IntPtr trackedTarget = IntPtr.Zero;
+                lock (_trackLock) { trackedTarget = _targetHwnd; }
+                if (trackedTarget != IntPtr.Zero && fg == trackedTarget) return true;
 
                 return IsAntigravityWindow(fg, fgPid);
             } catch {}
@@ -392,72 +1155,73 @@ namespace Win32 {
         }
 
         public static ThoughtBoxResult LocateAndInitTracker(bool hasAnchor, int anchorX, int anchorY) {
-            ResetTracker();
-            var res = new ThoughtBoxResult {
-                BgR = 40, BgG = 44, BgB = 53,
-                DpiScaleX = 1.0, DpiScaleY = 1.0,
-                Found = false,
-                TargetHwnd = IntPtr.Zero, TargetIsTopmost = false
-            };
+            lock (_trackLock) {
+                ResetTrackerCore();
+                var res = new ThoughtBoxResult {
+                    BgR = 40, BgG = 44, BgB = 53,
+                    DpiScaleX = 1.0, DpiScaleY = 1.0,
+                    Found = false,
+                    TargetHwnd = IntPtr.Zero, TargetIsTopmost = false
+                };
 
-            try {
-                // Multi-monitor negative coordinates (e.g. X = -3440..-1 on left monitor) are valid! Never check anchorX >= 0.
-                Point pt = hasAnchor ? new Point(anchorX, anchorY) : Cursor.Position;
-                Screen scr = Screen.FromPoint(pt);
-                Rectangle bounds = scr.WorkingArea;
+                try {
+                    // Multi-monitor negative coordinates (e.g. X = -3440..-1 on left monitor) are valid! Never check anchorX >= 0.
+                    Point pt = hasAnchor ? new Point(anchorX, anchorY) : Cursor.Position;
+                    Screen scr = Screen.FromPoint(pt);
+                    Rectangle bounds = scr.WorkingArea;
 
-                IntPtr fg = GetForegroundWindow();
-                RECT wr = new RECT();
-                bool hasFgWindow = false;
-                if (fg != IntPtr.Zero && GetWindowRect(fg, out wr)) {
-                    Rectangle fgRect = Rectangle.FromLTRB(wr.Left, wr.Top, wr.Right, wr.Bottom);
-                    Rectangle clipped = fgRect;
-                    clipped.Intersect(bounds);
-                    if (clipped.Width > 300 && clipped.Height > 200 && fgRect.Contains(pt)) {
-                        bounds = clipped;
-                        hasFgWindow = true;
-                        res.TargetHwnd = fg;
-                        res.TargetIsTopmost = ((GetWindowLong(fg, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
-                    }
-                }
-
-                // Query true Per-Monitor DPI at the target cursor/window monitor (not WPF's previous monitor!)
-                double s = Math.Max(1.0, GetMonitorScaleAtPoint(pt.X, pt.Y, fg));
-                res.DpiScaleX = s;
-                res.DpiScaleY = s;
-                int pxStep = Math.Max(1, (int)Math.Round(s));
-
-                int padTop = (int)(40 * s);
-                int halfScanH = (int)(420 * s);
-
-                int capLeft = bounds.Left + (int)(4 * s);
-                int capRight = bounds.Right - (int)(4 * s);
-                int capTop = Math.Max(bounds.Top + padTop, pt.Y - halfScanH);
-                int capBot = Math.Min(bounds.Bottom - (int)(24 * s), pt.Y + halfScanH);
-
-                int capW = capRight - capLeft;
-                int capH = capBot - capTop;
-                if (capW < 240 || capH < 100) return res;
-
-                int composerLimitY = hasFgWindow
-                    ? (wr.Bottom - (int)(115 * s))
-                    : (bounds.Bottom - (int)(90 * s));
-                bool inComposerZone = (pt.Y >= composerLimitY);
-
-                using (Bitmap bmp = new Bitmap(capW, capH, PixelFormat.Format24bppRgb)) {
-                    using (Graphics g = Graphics.FromImage(bmp)) {
-                        g.CopyFromScreen(capLeft, capTop, 0, 0, new Size(capW, capH), CopyPixelOperation.SourceCopy);
+                    IntPtr fg = GetForegroundWindow();
+                    RECT wr = new RECT();
+                    bool hasFgWindow = false;
+                    if (fg != IntPtr.Zero && GetWindowRect(fg, out wr)) {
+                        Rectangle fgRect = Rectangle.FromLTRB(wr.Left, wr.Top, wr.Right, wr.Bottom);
+                        Rectangle clipped = fgRect;
+                        clipped.Intersect(bounds);
+                        if (clipped.Width > 300 && clipped.Height > 200 && fgRect.Contains(pt)) {
+                            bounds = clipped;
+                            hasFgWindow = true;
+                            res.TargetHwnd = fg;
+                            res.TargetIsTopmost = ((GetWindowLong(fg, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+                        }
                     }
 
-                    AnalyzeCapturedBitmap(bmp, capLeft, capTop, pt.X, pt.Y, s, inComposerZone, res);
-                }
+                    // Query true Per-Monitor DPI at the target cursor/window monitor (not WPF's previous monitor!)
+                    double s = Math.Max(1.0, GetMonitorScaleAtPoint(pt.X, pt.Y, fg));
+                    res.DpiScaleX = s;
+                    res.DpiScaleY = s;
 
-                // 5. Initialize 60fps scroll-following reference anchors before our overlay is displayed
-                if (res.Found && hasFgWindow) {
-                    InitTrackerFromScreen(fg, wr, res.Left, res.Top, res.Width, res.Height, res.BgR, res.BgG, res.BgB, s);
-                }
-            } catch {}
-            return res;
+                    int padTop = (int)(40 * s);
+                    int halfScanH = (int)(420 * s);
+
+                    int capLeft = bounds.Left + (int)(4 * s);
+                    int capRight = bounds.Right - (int)(4 * s);
+                    int capTop = Math.Max(bounds.Top + padTop, pt.Y - halfScanH);
+                    int capBot = Math.Min(bounds.Bottom - (int)(24 * s), pt.Y + halfScanH);
+
+                    int capW = capRight - capLeft;
+                    int capH = capBot - capTop;
+                    if (capW < 240 || capH < 100) return res;
+
+                    int composerLimitY = hasFgWindow
+                        ? (wr.Bottom - (int)(115 * s))
+                        : (bounds.Bottom - (int)(90 * s));
+                    bool inComposerZone = (pt.Y >= composerLimitY);
+
+                    using (Bitmap bmp = new Bitmap(capW, capH, PixelFormat.Format24bppRgb)) {
+                        using (Graphics g = Graphics.FromImage(bmp)) {
+                            g.CopyFromScreen(capLeft, capTop, 0, 0, new Size(capW, capH), CopyPixelOperation.SourceCopy);
+                        }
+
+                        AnalyzeCapturedBitmap(bmp, capLeft, capTop, pt.X, pt.Y, s, inComposerZone, res);
+                    }
+
+                    // 5. Initialize Native VSync scroll-following reference anchors before our overlay is displayed
+                    if (res.Found && hasFgWindow) {
+                        InitTrackerFromScreen(fg, wr, res.Left, res.Top, res.Width, res.Height, res.BgR, res.BgG, res.BgB, s);
+                    }
+                } catch {}
+                return res;
+            }
         }
 
         public static ThoughtBoxResult TestAnalyzeBitmapFile(string imagePath, int clickX, int clickY, double scale) {
@@ -910,9 +1674,11 @@ namespace Win32 {
                 _boxHeight = boxHeight;
                 _relBoxLeft = boxLeft - fgWr.Left;
 
-                // Exclude rightmost 30*s so the stationary outer chat scrollbar never enters the template strip
+                // Exclude rightmost 30*s so the stationary outer chat scrollbar never enters the template strip,
+                // and cap physical stripW to max(288, 180*s) (360px at 200% DPI) for single-VBlank 165Hz/240Hz+ capture
                 int insetLeft = (int)(6 * s);
-                int stripW = Math.Max(120, boxWidth - (int)(32 * s));
+                int rawStripW = Math.Max(120, boxWidth - (int)(32 * s));
+                int stripW = Math.Min(rawStripW, Math.Max(288, (int)(180 * s)));
                 int stripX = boxLeft + insetLeft;
                 if (stripX + stripW > fgWr.Right - 4) {
                     stripW = Math.Max(96, (fgWr.Right - 4) - stripX);
@@ -920,8 +1686,8 @@ namespace Win32 {
                 _relStripX = stripX - fgWr.Left;
                 _stripW = stripW;
 
-                _groupW = Math.Max(2, stripW / 160);
-                _cols = Math.Max(40, stripW / _groupW);
+                _cols = Math.Max(48, Math.Min(80, stripW / 4));
+                _groupW = Math.Max(2, stripW / _cols);
 
                 _stripTopOffset = (int)(34 * s);
                 _stripBotMargin = (int)(12 * s);
@@ -1050,7 +1816,7 @@ namespace Win32 {
                     _trackerActive = true;
                 }
             } catch {
-                ResetTracker();
+                ResetTrackerCore();
             }
         }
 
@@ -1064,50 +1830,93 @@ namespace Win32 {
             return (shiftedCols * 100 >= cols * 72) ? 6 : 0;
         }
 
+        private static void ReleaseCaptureGdiCore() {
+            if (_memDc != IntPtr.Zero && _oldBmp != IntPtr.Zero) {
+                try { SelectObject(_memDc, _oldBmp); } catch {}
+                _oldBmp = IntPtr.Zero;
+            }
+            if (_dibBmp != IntPtr.Zero) {
+                try { DeleteObject(_dibBmp); } catch {}
+                _dibBmp = IntPtr.Zero;
+            }
+            if (_memDc != IntPtr.Zero) {
+                try { DeleteDC(_memDc); } catch {}
+                _memDc = IntPtr.Zero;
+            }
+            _dibBits = IntPtr.Zero;
+            _dibW = 0;
+            _dibH = 0;
+        }
+
         private static bool CaptureLumStrip(int screenX, int screenY, int w, int h, int cols, int groupW, ref byte[] dstLum) {
             if (w < 32 || h < 32 || cols < 16) return false;
-            if (_trackBmp == null || _trackBmp.Width != w || _trackBmp.Height != h) {
-                if (_trackBmp != null) {
-                    _trackBmp.Dispose();
-                    _trackBmp = null;
+            if (_memDc == IntPtr.Zero || _dibBmp == IntPtr.Zero || _dibBits == IntPtr.Zero || _dibW != w || _dibH != h) {
+                ReleaseCaptureGdiCore();
+                IntPtr memDc = CreateCompatibleDC(IntPtr.Zero);
+                if (memDc == IntPtr.Zero) return false;
+
+                BITMAPINFO bmi = new BITMAPINFO();
+                bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+                bmi.bmiHeader.biWidth = w;
+                bmi.bmiHeader.biHeight = -h; // Top-down 32bpp BGRA DIB (zero 32->24bpp software conversion)
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = 0;
+
+                IntPtr bits = IntPtr.Zero;
+                IntPtr hDib = CreateDIBSection(memDc, ref bmi, 0, out bits, IntPtr.Zero, 0);
+                if (hDib == IntPtr.Zero || bits == IntPtr.Zero) {
+                    if (hDib != IntPtr.Zero) DeleteObject(hDib);
+                    DeleteDC(memDc);
+                    return false;
                 }
-                _trackBmp = new Bitmap(w, h, PixelFormat.Format24bppRgb);
+
+                IntPtr oldObj = SelectObject(memDc, hDib);
+                _memDc = memDc;
+                _dibBmp = hDib;
+                _oldBmp = oldObj;
+                _dibBits = bits;
+                _dibW = w;
+                _dibH = h;
             }
 
-            using (Graphics g = Graphics.FromImage(_trackBmp)) {
-                g.CopyFromScreen(screenX, screenY, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
-            }
-
-            BitmapData bd = _trackBmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            IntPtr screenDc = GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero) return false;
+            bool bltOk = false;
             try {
-                int stride = bd.Stride;
-                int neededRaw = stride * h;
-                if (_rawBuf == null || _rawBuf.Length < neededRaw) {
-                    _rawBuf = new byte[neededRaw];
-                }
-                Marshal.Copy(bd.Scan0, _rawBuf, 0, neededRaw);
-
-                int neededLum = cols * h;
-                if (dstLum == null || dstLum.Length < neededLum) {
-                    dstLum = new byte[neededLum];
-                }
-
-                int halfG = groupW >> 1;
-                for (int y = 0; y < h; y++) {
-                    int srcRow = y * stride;
-                    int dstRow = y * cols;
-                    for (int c = 0; c < cols; c++) {
-                        int x0 = c * groupW;
-                        int x1 = Math.Min(w - 1, x0 + halfG);
-                        int i0 = srcRow + x0 * 3;
-                        int i1 = srcRow + x1 * 3;
-                        int lum2 = (_rawBuf[i0 + 2] + (_rawBuf[i0 + 1] << 1) + _rawBuf[i0]) +
-                                   (_rawBuf[i1 + 2] + (_rawBuf[i1 + 1] << 1) + _rawBuf[i1]);
-                        dstLum[dstRow + c] = (byte)(lum2 >> 3);
-                    }
-                }
+                bltOk = BitBlt(_memDc, 0, 0, w, h, screenDc, screenX, screenY, SRCCOPY);
             } finally {
-                _trackBmp.UnlockBits(bd);
+                ReleaseDC(IntPtr.Zero, screenDc);
+            }
+            if (!bltOk) return false;
+
+            GdiFlush();
+
+            int stride = w * 4;
+            int neededRaw = stride * h;
+            if (_rawBuf == null || _rawBuf.Length < neededRaw) {
+                _rawBuf = new byte[neededRaw];
+            }
+            Marshal.Copy(_dibBits, _rawBuf, 0, neededRaw);
+
+            int neededLum = cols * h;
+            if (dstLum == null || dstLum.Length < neededLum) {
+                dstLum = new byte[neededLum];
+            }
+
+            int halfG = groupW >> 1;
+            for (int y = 0; y < h; y++) {
+                int srcRow = y * stride;
+                int dstRow = y * cols;
+                for (int c = 0; c < cols; c++) {
+                    int x0 = Math.Min(w - 1, c * groupW);
+                    int x1 = Math.Min(w - 1, x0 + halfG);
+                    int i0 = srcRow + (x0 << 2);
+                    int i1 = srcRow + (x1 << 2);
+                    int lum2 = (_rawBuf[i0 + 2] + (_rawBuf[i0 + 1] << 1) + _rawBuf[i0]) +
+                               (_rawBuf[i1 + 2] + (_rawBuf[i1 + 1] << 1) + _rawBuf[i1]);
+                    dstLum[dstRow + c] = (byte)(lum2 >> 3);
+                }
             }
             return true;
         }
@@ -1442,13 +2251,13 @@ namespace Win32 {
             return false;
         }
 
-        public static TrackStepResult TrackStep(IntPtr popupHwnd, bool isOverlayVisible, int curOverlayTop, int curOverlayBot) {
+        private static TrackStepResult TrackStepCore(IntPtr popupHwnd, bool isOverlayVisible, int curOverlayTop, int curOverlayBot) {
             var res = new TrackStepResult { Status = 0 };
             if (!_trackerActive || _targetHwnd == IntPtr.Zero) return res;
 
             try {
                 if (!IsWindow(_targetHwnd)) {
-                    ResetTracker();
+                    ResetTrackerCore();
                     res.Status = 0;
                     return res;
                 }
@@ -1466,7 +2275,7 @@ namespace Win32 {
                 int curFgW = fgWr.Right - fgWr.Left;
                 int origFgW = _origFgRect.Right - _origFgRect.Left;
                 if (Math.Abs(curFgW - origFgW) > (int)(18 * _scale)) {
-                    ResetTracker();
+                    ResetTrackerCore();
                     res.Status = 0;
                     return res;
                 }
@@ -2054,7 +2863,13 @@ namespace Win32 {
         /// and off-screen scroll-away + scroll-back recovery.
         /// </summary>
         public static string SelfTestTracker() {
-            ResetTracker();
+            lock (_trackLock) {
+                return SelfTestTrackerCore();
+            }
+        }
+
+        private static string SelfTestTrackerCore() {
+            ResetTrackerCore();
             int cols = 120;
             int capH = 900;
             int bg = 44;
@@ -2144,7 +2959,7 @@ namespace Win32 {
             if (_anchorAboveMicro == null || _anchorBelowMicro == null ||
                 _anchorAboveNear == null || _anchorAboveFar == null ||
                 _anchorBelowNear == null || _anchorBelowFar == null || _anchorSelf == null) {
-                ResetTracker();
+                ResetTrackerCore();
                 return "FAIL:anchors_null";
             }
 
@@ -2158,7 +2973,7 @@ namespace Win32 {
             renderFrame(initScroll, true, initLocalTop, initLocalTop + _boxHeight, _lumCurr);
             var r0 = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, initLocalTop - 2, initLocalTop + _boxHeight + 2);
             if (r0.Status != 4 || r0.Moved || r0.BoxTop != (34 + initLocalTop)) {
-                ResetTracker();
+                ResetTrackerCore();
                 return string.Format("FAIL:step0_shortcircuit_st_{0}_moved_{1}_top_{2}", r0.Status, r0.Moved, r0.BoxTop);
             }
 
@@ -2168,7 +2983,7 @@ namespace Win32 {
             var r1 = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, initLocalTop - 2, initLocalTop + _boxHeight + 2);
             int exp1 = 34 + (docBoxTop - scroll1);
             if (r1.Status != 4 || Math.Abs(r1.BoxTop - exp1) > 1) {
-                ResetTracker();
+                ResetTrackerCore();
                 return string.Format("FAIL:step1_got_{0}_exp_{1}_st_{2}", r1.BoxTop, exp1, r1.Status);
             }
 
@@ -2179,13 +2994,13 @@ namespace Win32 {
             var r2 = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, curLocal1 - 2, curLocal1 + _boxHeight + 2);
             int exp2 = 34 + (docBoxTop - scroll2);
             if (r2.Status != 4 || Math.Abs(r2.BoxTop - exp2) > 1) {
-                ResetTracker();
+                ResetTrackerCore();
                 return string.Format("FAIL:step2_got_{0}_exp_{1}_st_{2}", r2.BoxTop, exp2, r2.Status);
             }
 
             // Verify stationary chrome detector tightened ViewportTop (>= 34+42) and ViewportBottom (<= 34+capH-95)
             if (r2.ViewportTop < 70 || r2.ViewportBottom > 850) {
-                ResetTracker();
+                ResetTrackerCore();
                 return string.Format("FAIL:chrome_bounds_vTop_{0}_vBot_{1}", r2.ViewportTop, r2.ViewportBottom);
             }
 
@@ -2199,7 +3014,7 @@ namespace Win32 {
             renderFrame(scroll2a, true, curLocal2, curLocal2 + _boxHeight, _lumCurr);
             var r2a = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, curLocal2 - 2, curLocal2 + _boxHeight + 2);
             if (r2a.Status != 4 || Math.Abs(r2a.BoxTop - (34 + (docBoxTop - scroll2a))) > 1) {
-                ResetTracker();
+                ResetTrackerCore();
                 return string.Format("FAIL:step2a_got_{0}_st_{1}", r2a.BoxTop, r2a.Status);
             }
             int curLocal2a = docBoxTop - scroll2a; // 170
@@ -2208,7 +3023,7 @@ namespace Win32 {
             var r2b = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, curLocal2a - 2, curLocal2a + _boxHeight + 2);
             int exp2b = 34 + (docBoxTop - scroll2b);
             if (r2b.Status != 4 || Math.Abs(r2b.BoxTop - exp2b) > 1) {
-                ResetTracker();
+                ResetTrackerCore();
                 return string.Format("FAIL:step2b_far_anchor_got_{0}_exp_{1}_st_{2}", r2b.BoxTop, exp2b, r2b.Status);
             }
 
@@ -2217,7 +3032,7 @@ namespace Win32 {
             renderFrame(scroll3, false, -1, -1, _lumCurr);
             var r3 = ProcessCapturedFrame(fakeWr, 946, 34, capH, false, -99999, -99999);
             if (r3.Status == 4) {
-                ResetTracker();
+                ResetTrackerCore();
                 return "FAIL:step3_expected_offscreen";
             }
 
@@ -2227,7 +3042,7 @@ namespace Win32 {
             var r4 = ProcessCapturedFrame(fakeWr, 946, 34, capH, false, -99999, -99999);
             int exp4 = 34 + (docBoxTop - scroll4);
             if (r4.Status != 4 || Math.Abs(r4.BoxTop - exp4) > 1) {
-                ResetTracker();
+                ResetTrackerCore();
                 return string.Format("FAIL:step4_got_{0}_exp_{1}_st_{2}", r4.BoxTop, exp4, r4.Status);
             }
 
@@ -2237,13 +3052,13 @@ namespace Win32 {
             var r5 = ProcessCapturedFrame(negWr, 946, -120 + 34, capH, false, -99999, -99999);
             int exp5Left = -3440 + _relBoxLeft;
             int exp5Top = (-120 + 34) + (docBoxTop - scroll4);
-            ResetTracker();
+            ResetTrackerCore();
             if (r5.Status != 4 || r5.BoxLeft != exp5Left || Math.Abs(r5.BoxTop - exp5Top) > 1) {
                 return string.Format("FAIL:step5_neg_got_{0},{1}_exp_{2},{3}", r5.BoxLeft, r5.BoxTop, exp5Left, exp5Top);
             }
 
             // Step 6: Nested Level-2 Sub-Scroller + Outer Scroller Co-Scroll Test
-            ResetTracker();
+            ResetTrackerCore();
             _scale = 1.0;
             _cols = cols;
             _bgLum = bg;
@@ -2372,11 +3187,11 @@ namespace Win32 {
             var r6a = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, nLocal0 - 2, nLocal0 + _boxHeight + 2);
             int exp6a = 34 + nLocal1;
             if (r6a.Status != 4 || Math.Abs(r6a.BoxTop - exp6a) > 1) {
-                ResetTracker();
+                ResetTrackerCore();
                 return string.Format("FAIL:step6a_nested_up_got_{0}_exp_{1}_st_{2}", r6a.BoxTop, exp6a, r6a.Status);
             }
             if (r6a.ViewportTop < (34 + 206) || r6a.ViewportBottom > (34 + 664)) {
-                ResetTracker();
+                ResetTrackerCore();
                 return string.Format("FAIL:step6a_sub_viewport_vTop_{0}_vBot_{1}", r6a.ViewportTop, r6a.ViewportBottom);
             }
 
@@ -2387,7 +3202,7 @@ namespace Win32 {
             var r6b = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, nLocal1 - 2, nLocal1 + _boxHeight + 2);
             int exp6b = 34 + nLocal2;
             if (r6b.Status != 4 || Math.Abs(r6b.BoxTop - exp6b) > 1) {
-                ResetTracker();
+                ResetTrackerCore();
                 return string.Format("FAIL:step6b_nested_down_got_{0}_exp_{1}_st_{2}", r6b.BoxTop, exp6b, r6b.Status);
             }
 
@@ -2397,7 +3212,7 @@ namespace Win32 {
             renderNested(oScroll3, iScroll2, true, nLocal2, nLocal2 + _boxHeight, _lumCurr);
             var r6c = ProcessCapturedFrame(fakeWr, 946, 34, capH, true, nLocal2 - 2, nLocal2 + _boxHeight + 2);
             int exp6c = 34 + nLocal3;
-            ResetTracker();
+            ResetTrackerCore();
             if (r6c.Status != 4 || Math.Abs(r6c.BoxTop - exp6c) > 1) {
                 return string.Format("FAIL:step6c_outer_coscroll_got_{0}_exp_{1}_st_{2}", r6c.BoxTop, exp6c, r6c.Status);
             }
@@ -2405,6 +3220,58 @@ namespace Win32 {
                 return string.Format("FAIL:step6c_coscroll_viewport_vTop_{0}_vBot_{1}", r6c.ViewportTop, r6c.ViewportBottom);
             }
 
+            return "OK";
+        }
+
+        public static string SelfTestVsync(bool keepThreadRunning) {
+            int hz = GetMonitorRefreshHz(IntPtr.Zero);
+            if (hz < 60 || hz > 360) {
+                return string.Format("FAIL:invalid_hz_{0}", hz);
+            }
+
+            StartNativeTrackThread();
+            if (!IsNativeTrackThreadAlive()) {
+                return "FAIL:thread_did_not_start";
+            }
+
+            // Exercise wake -> no-tracker park -> pause -> unpause -> stop lifecycle without deadlock or high-res timer leak
+            int selfPid = Process.GetCurrentProcess().Id;
+            SetOverlayLoopState(IntPtr.Zero, selfPid, true, false, false, 0, 0, 600, 180, true);
+            Thread.Sleep(25);
+            PauseOverlayLoop(true);
+            Thread.Sleep(15);
+            if (IsHighResTimerActive()) {
+                StopNativeTrackThread();
+                return "FAIL:highres_leaked_while_paused";
+            }
+            PauseOverlayLoop(false);
+            SetOverlayLoopState(IntPtr.Zero, selfPid, false, false, false, 0, 0, 0, 0, true);
+            Thread.Sleep(15);
+            if (IsHighResTimerActive()) {
+                StopNativeTrackThread();
+                return "FAIL:highres_leaked_while_disabled";
+            }
+
+            bool stopped = StopNativeTrackThread();
+            if (!stopped || IsNativeTrackThreadAlive()) {
+                return "FAIL:thread_did_not_stop_cleanly";
+            }
+            if (IsHighResTimerActive()) {
+                return "FAIL:highres_leaked_after_stop";
+            }
+
+            string trackerCheck = SelfTestTracker();
+            if (trackerCheck != "OK") {
+                if (keepThreadRunning) StartNativeTrackThread();
+                return "FAIL:tracker_" + trackerCheck;
+            }
+
+            if (keepThreadRunning) {
+                StartNativeTrackThread();
+                if (!IsNativeTrackThreadAlive()) {
+                    return "FAIL:thread_restart_failed";
+                }
+            }
             return "OK";
         }
 
@@ -2769,11 +3636,9 @@ $script:ignoreUntilMs = 0
 $script:anchorPt = [System.Drawing.Point]::new(0, 0)
 $script:hasAnchorPt = $false
 
-# 60fps Scroll-Following Tracking State
+# Native VSync Scroll-Following Tracking State
 $script:isTracking = $false
 $script:isOffscreen = $false
-$script:offscreenSinceMs = 0
-$script:lostFrames = 0
 $script:lastMotionMs = 0
 $script:lastHousekeepMs = 0
 $script:lastClipCheckMs = 0
@@ -2988,6 +3853,27 @@ function script:Set-SplitMode([bool]$enable) {
     script:Update-OverlayClip
 }
 
+function script:Sync-NativeTrackState([bool]$resetClipCache = $false) {
+    if ($script:isHeadless) {
+        return
+    }
+    $isVis = ($script:window.Visibility -eq [System.Windows.Visibility]::Visible)
+    $loopEnabled = ($script:isTracking -and (-not $script:isPinned) -and ($script:popupHwnd -ne [IntPtr]::Zero))
+    $loopPaused = (($null -ne $script:langPopup) -and $script:langPopup.IsOpen)
+    [Win32.NativeClipPopup]::SetOverlayLoopState(
+        $script:popupHwnd,
+        $PID,
+        $loopEnabled,
+        $loopPaused,
+        $isVis,
+        $script:curPhysLeft,
+        $script:curPhysTop,
+        $script:curPhysW,
+        $script:curPhysH,
+        $resetClipCache
+    )
+}
+
 function script:Sync-TimerInterval([long]$nowMs) {
     if ($null -eq $script:timer) { return }
     if ($script:isHeadless) {
@@ -2996,17 +3882,10 @@ function script:Sync-TimerInterval([long]$nowMs) {
         }
         return
     }
-    $isVis = ($script:window.Visibility -eq [System.Windows.Visibility]::Visible)
-    $activeOverlay = ($isVis -or ($script:isTracking -and $script:isOffscreen))
-    if ($activeOverlay -and [Win32.NativeClipPopup]::IsAntigravityForeground($PID)) {
-        $targetMs = if ((($nowMs - $script:lastMotionMs) -lt 900) -or $script:isDraggingSplit) { 8 } else { 16 }
-        if ($script:timer.Interval.TotalMilliseconds -ne $targetMs) {
-            $script:timer.Interval = [TimeSpan]::FromMilliseconds($targetMs)
-        }
-    } else {
-        if ($script:timer.Interval.TotalMilliseconds -ne 40) {
-            $script:timer.Interval = [TimeSpan]::FromMilliseconds(40)
-        }
+    $needFastUi = (($script:isTracking -and (-not $script:isPinned)) -or $script:isDraggingSplit)
+    $targetMs = if ($needFastUi) { 12 } else { 35 }
+    if ($script:timer.Interval.TotalMilliseconds -ne $targetMs) {
+        $script:timer.Interval = [TimeSpan]::FromMilliseconds($targetMs)
     }
 }
 
@@ -3017,22 +3896,33 @@ function script:Dismiss-Overlay {
     }
     $script:isTracking = $false
     $script:isOffscreen = $false
-    $script:lostFrames = 0
     $script:hasVerticalClip = $false
+    if (-not $script:isHeadless) {
+        [Win32.NativeClipPopup]::SetOverlayLoopState($script:popupHwnd, $PID, $false, $false, $false, 0, 0, 0, 0, $true)
+        [void][Win32.NativeClipPopup]::ConsumePendingUiFrame()
+    }
     script:Set-StatusPill 'none' '' ''
     script:Set-SplitMode $false
     [Win32.NativeClipPopup]::ResetTracker()
     if ($script:window.Visibility -eq [System.Windows.Visibility]::Visible) {
         $script:window.Hide()
     }
-    if ($null -ne $script:timer -and $script:timer.Interval.TotalMilliseconds -ne 40) {
-        $script:timer.Interval = [TimeSpan]::FromMilliseconds(40)
+    if ($null -ne $script:timer -and $script:timer.Interval.TotalMilliseconds -ne 35) {
+        $script:timer.Interval = [TimeSpan]::FromMilliseconds(35)
     }
 }
 
 function script:Set-Pinned([bool]$pin) {
     $script:isPinned = $pin
     if ($script:isPinned) {
+        if (-not $script:isHeadless) {
+            $snap = [Win32.NativeClipPopup]::GetCurrentOverlayCoords()
+            if ($null -ne $snap -and $snap.Valid) {
+                $script:curPhysLeft = $snap.Left
+                $script:curPhysTop  = $snap.Top
+            }
+        }
+        script:Sync-NativeTrackState $true
         $script:autoHideAtMs = 0
         $script:hasVerticalClip = $false
         $script:pinnedOrigText.Text = $script:rawOriginalText
@@ -3040,6 +3930,7 @@ function script:Set-Pinned([bool]$pin) {
         $script:btnPin.Foreground = script:Brush-Of '#7AB4FF'
         $script:rootBorder.BorderBrush = $script:indentGuide.BorderBrush
         script:Update-OverlayClip
+        script:Sync-TimerInterval ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
     } else {
         $script:btnPin.Content = $script:lblPin
         $script:btnPin.Foreground = script:Brush-Of '#666D7A'
@@ -3047,11 +3938,19 @@ function script:Set-Pinned([bool]$pin) {
         if ([Win32.NativeClipPopup]::HasActiveTracker()) {
             $script:isTracking = $true
             $script:lastMotionMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-            if ($null -ne $script:timer) {
-                $script:timer.Interval = [TimeSpan]::FromMilliseconds(8)
+            if ((-not $script:isHeadless) -and ($script:popupHwnd -ne [IntPtr]::Zero)) {
+                $wrNow = New-Object Win32.RECT
+                if ([Win32.NativeClipPopup]::GetWindowRect($script:popupHwnd, [ref]$wrNow)) {
+                    $script:curPhysLeft = $wrNow.Left
+                    $script:curPhysTop  = $wrNow.Top
+                    $script:curPhysW    = [Math]::Max(1, ($wrNow.Right - $wrNow.Left))
+                    $script:curPhysH    = [Math]::Max(1, ($wrNow.Bottom - $wrNow.Top))
+                }
             }
         }
         script:Update-OverlayClip
+        script:Sync-NativeTrackState $true
+        script:Sync-TimerInterval ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
     }
 }
 
@@ -3211,6 +4110,9 @@ function script:Get-TargetWindowScale {
 
 function script:Try-PreShowThoughtOverlay {
     $wasPinnedVisible = ($script:isPinned -and ($script:window.Visibility -eq [System.Windows.Visibility]::Visible))
+    if (-not $script:isHeadless) {
+        [Win32.NativeClipPopup]::PauseOverlayLoop($true)
+    }
     if ((-not $wasPinnedVisible) -and ($script:window.Visibility -eq [System.Windows.Visibility]::Visible)) {
         script:Dismiss-Overlay
         Start-Sleep -Milliseconds 16
@@ -3221,24 +4123,28 @@ function script:Try-PreShowThoughtOverlay {
         if (-not $wasPinnedVisible) {
             $script:isTracking = $false
             [Win32.NativeClipPopup]::ResetTracker()
+            script:Sync-NativeTrackState $true
         }
         return $false
     }
 
     if ($wasPinnedVisible) {
         script:Set-Pinned $false
+        if (-not $script:isHeadless) {
+            [Win32.NativeClipPopup]::PauseOverlayLoop($true)
+        }
         if ($script:window.Visibility -eq [System.Windows.Visibility]::Visible) {
             $script:window.Hide()
             Start-Sleep -Milliseconds 16
             $box = [Win32.NativeClipPopup]::LocateAndInitTracker($script:hasAnchorPt, $script:anchorPt.X, $script:anchorPt.Y)
             if (-not $box.Found) {
+                script:Sync-NativeTrackState $true
                 return $false
             }
         }
     }
 
     $script:isOffscreen = $false
-    $script:lostFrames = 0
     $script:hasVerticalClip = $false
 
     $scaleX = [Math]::Max(1.0, [double]$box.DpiScaleX)
@@ -3273,9 +4179,6 @@ function script:Try-PreShowThoughtOverlay {
     $script:lastMotionMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $script:splitRatio = 0.0
     script:Set-SplitMode $true
-    if ($null -ne $script:timer -and $script:isTracking) {
-        $script:timer.Interval = [TimeSpan]::FromMilliseconds(8)
-    }
 
     [void][Win32.NativeClipPopup]::WasEscapePressed()
     if ($script:popupHwnd -ne [IntPtr]::Zero -and $script:curPhysW -gt 0) {
@@ -3285,15 +4188,22 @@ function script:Try-PreShowThoughtOverlay {
     if ($script:popupHwnd -ne [IntPtr]::Zero -and $script:curPhysW -gt 0) {
         [Win32.NativeClipPopup]::ShowOverlayPhysical($script:popupHwnd, $script:curPhysLeft, $script:curPhysTop, $script:curPhysW, $script:curPhysH)
     }
+    script:Sync-NativeTrackState $true
+    script:Sync-TimerInterval $script:lastMotionMs
     return $true
 }
 
 function script:Cover-ThoughtBox {
+    if (-not $script:isHeadless) {
+        [Win32.NativeClipPopup]::PauseOverlayLoop($true)
+    }
     $script:isOffscreen = $false
-    $script:lostFrames = 0
     $script:hasVerticalClip = $false
     if ($script:isPinned) {
         script:Set-Pinned $false
+        if (-not $script:isHeadless) {
+            [Win32.NativeClipPopup]::PauseOverlayLoop($true)
+        }
     }
 
     if ($script:window.Visibility -eq [System.Windows.Visibility]::Visible) {
@@ -3327,9 +4237,7 @@ function script:Cover-ThoughtBox {
         $script:isTracking = [Win32.NativeClipPopup]::HasActiveTracker()
         $script:lastMotionMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         script:Update-OverlayClip
-        if ($null -ne $script:timer -and $script:isTracking) {
-            $script:timer.Interval = [TimeSpan]::FromMilliseconds(8)
-        }
+        script:Sync-TimerInterval $script:lastMotionMs
         return
     }
 
@@ -3353,10 +4261,11 @@ function script:Cover-ThoughtBox {
     $script:window.Width  = 760
     $script:window.Height = 240
     script:Update-OverlayClip
+    script:Sync-TimerInterval ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
 }
 
-function script:Step-ScrollTracking([long]$nowMs) {
-    if ($script:isHeadless -or (-not $script:isTracking) -or $script:isPinned) {
+function script:Drain-NativeTrackUi([long]$nowMs) {
+    if ($script:isHeadless) {
         return
     }
     if ($null -ne $script:langPopup -and $script:langPopup.IsOpen) {
@@ -3366,115 +4275,76 @@ function script:Step-ScrollTracking([long]$nowMs) {
         return
     }
 
-    $isVis = ($script:window.Visibility -eq [System.Windows.Visibility]::Visible)
-
-    if ($isVis -and [Win32.NativeClipPopup]::IsAntigravityForeground($PID)) {
-        if ([Win32.NativeClipPopup]::WasEscapePressed()) {
-            script:Dismiss-Overlay
-            return
-        }
-    }
-
-    $tr = [Win32.NativeClipPopup]::TrackStep(
-        $script:popupHwnd,
-        $isVis,
-        $script:curPhysTop,
-        ($script:curPhysTop + $script:curPhysH)
-    )
-
-    if ($tr.Status -eq 0) {
-        script:Dismiss-Overlay
-        return
-    }
-
-    if ($tr.Status -eq 1) {
-        if ($isVis) {
-            $script:window.Hide()
-            $script:isOffscreen = $true
-            $script:offscreenSinceMs = $nowMs
-        }
-        return
-    }
-
-    if ($tr.Status -eq 2) {
-        # Another app window is in front of Antigravity's chat strip; stay quiescent
-        script:Sync-TimerInterval $nowMs
-        return
-    }
-
-    if ($tr.Status -eq 3) {
-        $script:lostFrames += 1
-        if ($isVis -and $script:lostFrames -ge 2) {
-            $script:window.Hide()
-            $script:isOffscreen = $true
-            $script:offscreenSinceMs = $nowMs
-        } elseif ($script:isOffscreen -and (($nowMs - $script:offscreenSinceMs) -gt 60000)) {
-            script:Dismiss-Overlay
-            return
+    if ((-not $script:isTracking) -or $script:isPinned) {
+        if ((-not $script:isPinned) -and ($script:window.Visibility -eq [System.Windows.Visibility]::Visible)) {
+            if ([Win32.NativeClipPopup]::IsAntigravityForeground($PID) -and [Win32.NativeClipPopup]::WasEscapePressed()) {
+                script:Dismiss-Overlay
+                return
+            }
         }
         script:Sync-TimerInterval $nowMs
         return
     }
 
-    # Status == 4: Matched exact position in chat column!
-    $script:lostFrames = 0
-    $boxTop = $tr.BoxTop
-    $boxBot = $tr.BoxTop + $tr.BoxHeight
-    $visTop = [Math]::Max($boxTop, $tr.ViewportTop)
-    $visBot = [Math]::Min($boxBot, $tr.ViewportBottom)
-
-    $curScale = script:Get-TargetWindowScale
-    $scaleX = [Math]::Max(1.0, $curScale)
-    $scaleY = [Math]::Max(1.0, $curScale)
-    $minVisPx = [int](18 * $scaleY)
-
-    if (($visBot - $visTop) -lt $minVisPx) {
-        if ($isVis) {
-            $script:window.Hide()
+    $coords = [Win32.NativeClipPopup]::GetCurrentOverlayCoords()
+    if ($null -ne $coords -and $coords.Valid) {
+        $script:curPhysLeft = $coords.Left
+        $script:curPhysTop  = $coords.Top
+        if ($coords.Width -gt 0)  { $script:curPhysW = $coords.Width }
+        if ($coords.Height -gt 0) { $script:curPhysH = $coords.Height }
+        if ($coords.LastMotionMs -gt $script:lastMotionMs) {
+            $script:lastMotionMs = $coords.LastMotionMs
         }
-        if (-not $script:isOffscreen) {
+    }
+
+    $pf = [Win32.NativeClipPopup]::ConsumePendingUiFrame()
+    if ($null -ne $pf -and $pf.ActionKind -ne 0) {
+        if ($pf.ActionKind -eq 1) {
+            script:Dismiss-Overlay
+            return
+        } elseif ($pf.ActionKind -eq 4) {
+            if ($script:window.Visibility -eq [System.Windows.Visibility]::Visible) {
+                $script:window.Hide()
+            }
             $script:isOffscreen = $true
-            $script:offscreenSinceMs = $nowMs
-        }
-        $script:curPhysLeft = $tr.BoxLeft
-        $script:curPhysTop  = $tr.BoxTop
-    } else {
-        $posChanged = ($tr.BoxLeft -ne $script:curPhysLeft) -or ($tr.BoxTop -ne $script:curPhysTop)
-        $script:curPhysLeft = $tr.BoxLeft
-        $script:curPhysTop  = $tr.BoxTop
-        $script:curPhysW    = $tr.BoxWidth
-        $script:curPhysH    = $tr.BoxHeight
-
-        # Smoothly clip overhang when scrolling under Antigravity's top bar or bottom chat input box
-        $clipTopPx = [Math]::Max(0, $tr.ViewportTop - $boxTop)
-        $clipBotPx = [Math]::Min($tr.BoxHeight, $tr.ViewportBottom - $boxTop)
-        $needVClip = (-not ($clipTopPx -le 0 -and $clipBotPx -ge $tr.BoxHeight))
-        $newCTopDip = if ($needVClip) { $clipTopPx / $scaleY } else { 0.0 }
-        $newCHeightDip = if ($needVClip) { [Math]::Max(0.0, ($clipBotPx - $clipTopPx) / $scaleY) } else { 0.0 }
-        if (($needVClip -ne $script:hasVerticalClip) -or
-            ([Math]::Abs($newCTopDip - $script:curClipTopDip) -gt 0.2) -or
-            ([Math]::Abs($newCHeightDip - $script:curClipHeightDip) -gt 0.2)) {
+            [Win32.NativeClipPopup]::ConfirmUiHidden()
+        } elseif ($pf.ActionKind -eq 2) {
+            $script:curPhysLeft = $pf.BoxLeft
+            $script:curPhysTop  = $pf.BoxTop
+            $script:curPhysW    = $pf.BoxWidth
+            $script:curPhysH    = $pf.BoxHeight
+            $curScale = [Math]::Max(1.0, (script:Get-TargetWindowScale))
+            $needVClip = (-not ($pf.ClipTopPx -le 0 -and $pf.ClipBotPx -ge $pf.BoxHeight))
             $script:hasVerticalClip = $needVClip
-            $script:curClipTopDip = $newCTopDip
-            $script:curClipHeightDip = $newCHeightDip
-            script:Update-OverlayClip
-        }
-
-        if (-not $isVis) {
+            $script:curClipTopDip = if ($needVClip) { $pf.ClipTopPx / $curScale } else { 0.0 }
+            $script:curClipHeightDip = if ($needVClip) { [Math]::Max(0.0, ($pf.ClipBotPx - $pf.ClipTopPx) / $curScale) } else { 0.0 }
             $script:isOffscreen = $false
             script:Update-OverlayClip
-            [Win32.NativeClipPopup]::PrepareOverlayPhysical($script:popupHwnd, $tr.BoxLeft, $tr.BoxTop, $tr.BoxWidth, $tr.BoxHeight)
-            $script:window.Show()
-            [Win32.NativeClipPopup]::ShowOverlayPhysical($script:popupHwnd, $tr.BoxLeft, $tr.BoxTop, $tr.BoxWidth, $tr.BoxHeight)
+            if ($script:popupHwnd -ne [IntPtr]::Zero -and $pf.BoxWidth -gt 0) {
+                [Win32.NativeClipPopup]::PrepareOverlayPhysical($script:popupHwnd, $pf.BoxLeft, $pf.BoxTop, $pf.BoxWidth, $pf.BoxHeight)
+            }
+            if ($script:window.Visibility -ne [System.Windows.Visibility]::Visible) {
+                $script:window.Show()
+            }
+            if ($script:popupHwnd -ne [IntPtr]::Zero -and $pf.BoxWidth -gt 0) {
+                [Win32.NativeClipPopup]::ShowOverlayPhysical($script:popupHwnd, $pf.BoxLeft, $pf.BoxTop, $pf.BoxWidth, $pf.BoxHeight)
+            }
+            [Win32.NativeClipPopup]::ConfirmUiShown($pf.BoxLeft, $pf.BoxTop, $pf.BoxWidth, $pf.BoxHeight, $pf.ClipTopPx, $pf.ClipBotPx)
             $script:lastMotionMs = $nowMs
-        } elseif ($posChanged) {
-            [Win32.NativeClipPopup]::MoveOverlayPhysical($script:popupHwnd, $tr.BoxLeft, $tr.BoxTop)
-            $script:lastMotionMs = $nowMs
+        } elseif ($pf.ActionKind -eq 3) {
+            $curScale = [Math]::Max(1.0, (script:Get-TargetWindowScale))
+            $needVClip = (-not ($pf.ClipTopPx -le 0 -and $pf.ClipBotPx -ge $pf.BoxHeight))
+            $newCTopDip = if ($needVClip) { $pf.ClipTopPx / $curScale } else { 0.0 }
+            $newCHeightDip = if ($needVClip) { [Math]::Max(0.0, ($pf.ClipBotPx - $pf.ClipTopPx) / $curScale) } else { 0.0 }
+            if (($needVClip -ne $script:hasVerticalClip) -or
+                ([Math]::Abs($newCTopDip - $script:curClipTopDip) -gt 0.2) -or
+                ([Math]::Abs($newCHeightDip - $script:curClipHeightDip) -gt 0.2)) {
+                $script:hasVerticalClip = $needVClip
+                $script:curClipTopDip = $newCTopDip
+                $script:curClipHeightDip = $newCHeightDip
+                script:Update-OverlayClip
+            }
         }
-    }
-
-    if ($tr.Moved) {
-        $script:lastMotionMs = $nowMs
     }
 
     script:Sync-TimerInterval $nowMs
@@ -3491,11 +4361,16 @@ $script:headerBar.Add_MouseLeftButtonDown({
     }
     if ((-not $inButton) -and $e.ButtonState -eq [System.Windows.Input.MouseButtonState]::Pressed) {
         if ($script:langPopup.IsOpen) { $script:langPopup.IsOpen = $false }
+        if (-not $script:isHeadless) {
+            [Win32.NativeClipPopup]::PauseOverlayLoop($true)
+        }
         $startL = $script:window.Left
         $startT = $script:window.Top
         try { $script:window.DragMove() } catch {}
         if (([Math]::Abs($script:window.Left - $startL) + [Math]::Abs($script:window.Top - $startT)) -gt 6) {
             script:Set-Pinned $true
+        } elseif (-not $script:isHeadless) {
+            [Win32.NativeClipPopup]::PauseOverlayLoop($false)
         }
     }
 })
@@ -3556,12 +4431,19 @@ $script:btnLang.Add_Click({
     script:Rebuild-LanguageMenu
     try { [void]$script:window.Activate() } catch {}
     $script:btnLang.Foreground = script:Brush-Of '#7AB4FF'
+    [void][Win32.NativeClipPopup]::WasEscapePressed()
+    if (-not $script:isHeadless) {
+        [Win32.NativeClipPopup]::PauseOverlayLoop($true)
+    }
     $script:langPopup.IsOpen = $true
 })
 
 $script:langPopup.Add_Closed({
     $script:langPopupClosedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $script:btnLang.Foreground = script:Brush-Of '#666D7A'
+    if (-not $script:isHeadless) {
+        [Win32.NativeClipPopup]::PauseOverlayLoop($false)
+    }
 })
 
 $script:btnOrig.Add_Click({
@@ -3667,6 +4549,22 @@ function script:Handle-Command($msg) {
     if ($cmd -eq 'selftest_classifier') {
         $resStr = [Win32.NativeClipPopup]::SelfTestClassifier()
         script:Emit-Json @{ type = 'selftest_classifier_result'; ok = ($resStr -eq 'OK'); detail = $resStr }
+        return
+    }
+    if ($cmd -eq 'selftest_vsync') {
+        $hz = [Win32.NativeClipPopup]::GetMonitorRefreshHz([IntPtr]::Zero)
+        $resStr = [Win32.NativeClipPopup]::SelfTestVsync((-not $script:isHeadless))
+        $aliveAfter = [Win32.NativeClipPopup]::IsNativeTrackThreadAlive()
+        $stoppedClean = if ($script:isHeadless) { (-not $aliveAfter) } else { $aliveAfter }
+        script:Emit-Json @{
+            type = 'selftest_vsync_result'
+            ok = ($resStr -eq 'OK')
+            detail = $resStr
+            monitorHz = $hz
+            trackerOk = ($resStr -eq 'OK')
+            threadStoppedClean = [bool]$stoppedClean
+            highResReleased = (-not [Win32.NativeClipPopup]::IsHighResTimerActive())
+        }
         return
     }
     if ($cmd -eq 'selftest_ui') {
@@ -3817,6 +4715,7 @@ function script:Handle-Command($msg) {
     }
     if ($cmd -eq 'quit') {
         script:Dismiss-Overlay
+        [void][Win32.NativeClipPopup]::StopNativeTrackThread()
         $script:app.Shutdown()
         return
     }
@@ -3907,7 +4806,7 @@ function script:Handle-Command($msg) {
             return
         }
         $alreadyShowing = ($script:window.Visibility -eq [System.Windows.Visibility]::Visible)
-        if ($cmd -eq 'show' -and [bool]$msg.reusePosition -and $alreadyShowing) {
+        if ($cmd -eq 'show' -and [bool]$msg.reusePosition -and ($alreadyShowing -or $script:isOffscreen)) {
             $script:bodyScroller.ScrollToTop()
             return
         }
@@ -3922,6 +4821,8 @@ function script:Handle-Command($msg) {
             if ($script:popupHwnd -ne [IntPtr]::Zero -and $script:curPhysW -gt 0) {
                 [Win32.NativeClipPopup]::ShowOverlayPhysical($script:popupHwnd, $script:curPhysLeft, $script:curPhysTop, $script:curPhysW, $script:curPhysH)
             }
+            script:Sync-NativeTrackState $true
+            script:Sync-TimerInterval ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
         } elseif (($script:window.Visibility -ne [System.Windows.Visibility]::Visible) -and (-not $script:isOffscreen)) {
             script:Cover-ThoughtBox
             [void][Win32.NativeClipPopup]::WasEscapePressed()
@@ -3932,14 +4833,23 @@ function script:Handle-Command($msg) {
             if ($script:popupHwnd -ne [IntPtr]::Zero -and $script:curPhysW -gt 0) {
                 [Win32.NativeClipPopup]::ShowOverlayPhysical($script:popupHwnd, $script:curPhysLeft, $script:curPhysTop, $script:curPhysW, $script:curPhysH)
             }
+            script:Sync-NativeTrackState $true
+            script:Sync-TimerInterval ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
         }
     }
 }
 
+$script:app.Add_Exit({
+    [void][Win32.NativeClipPopup]::StopNativeTrackThread()
+})
+
+if (-not $script:isHeadless) {
+    [Win32.NativeClipPopup]::StartNativeTrackThread()
+}
 [Win32.NativeClipPopup]::StartStdinReader()
 
 $script:timer = [System.Windows.Threading.DispatcherTimer]::new([System.Windows.Threading.DispatcherPriority]::Render)
-$script:timer.Interval = [TimeSpan]::FromMilliseconds(40)
+$script:timer.Interval = [TimeSpan]::FromMilliseconds(35)
 $script:timer.Add_Tick({
     $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 
@@ -3959,6 +4869,7 @@ $script:timer.Add_Tick({
 
     if ([Win32.NativeClipPopup]::IsEof) {
         script:Dismiss-Overlay
+        [void][Win32.NativeClipPopup]::StopNativeTrackThread()
         $script:app.Shutdown()
         return
     }
@@ -3974,10 +4885,7 @@ $script:timer.Add_Tick({
         }
     }
 
-    script:Step-ScrollTracking $nowMs
-    if ((-not $script:isTracking) -or $script:isPinned) {
-        script:Sync-TimerInterval $nowMs
-    }
+    script:Drain-NativeTrackUi $nowMs
 
     if ((-not $script:isHeadless) -and (($nowMs - $script:lastClipCheckMs) -ge 35)) {
         $script:lastClipCheckMs = $nowMs
@@ -4021,6 +4929,7 @@ $script:timer.Add_Tick({
         if ($script:ownerPidInt -gt 0) {
             if (-not (Get-Process -Id $script:ownerPidInt -ErrorAction SilentlyContinue)) {
                 script:Dismiss-Overlay
+                [void][Win32.NativeClipPopup]::StopNativeTrackThread()
                 $script:app.Shutdown()
                 return
             }

@@ -1,4 +1,4 @@
-# Antigravity Thought Language (`v1.0.0`)
+# Antigravity Thought Language (`v1.1.0`)
 
 [English](../README.md) | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | **Français** | [Português (BR)](README.pt-BR.md) | [Русский](README.ru.md) | [العربية](README.ar.md)
 
@@ -50,9 +50,9 @@ cd antigravity-thought-language
 - **Interface calée sur Antigravity + sélecteur Globe (`🌐`) pour plus de 45 langues** :
   - Tous les boutons, titres et infobulles suivent automatiquement la langue d’affichage d’Antigravity (15 langues d’interface prises en charge : français, anglais, chinois traditionnel/simplifié, japonais, coréen, espagnol, allemand, portugais, russe, etc.).
   - Cliquez sur l’**icône Globe (`🌐`)** en haut à droite pour basculer instantanément entre **`🌐 Suivre Antigravity`** et **plus de 45 langues cibles** (dont l’arabe, l’hébreu, le persan et l’ourdou en RTL) sans scintillement.
-- **Suivi à 120fps du défilement principal et des sous-conteneurs imbriqués Level-2 + multi-écran DPI mixte** :
+- **Suivi Native VSync (144Hz / 165Hz / 240Hz+) du défilement principal et des sous-conteneurs imbriqués Level-2 + multi-écran DPI mixte** :
   - **Molette à l’intérieur de la superposition** : Fait défiler la traduction indépendamment (`Ctrl + Molette` ou `A-` / `A+` ajuste et mémorise la taille de police).
-  - **Molette à l’extérieur de la superposition** : Le suivi visuel à 120fps (`Render`) à 6 ancres concentriques (Micro / Near / Far avec désambiguïsation par priorité au mouvement) suit au pixel physique près aussi bien le **chat principal** que les **sous-zones de défilement imbriquées Level-2** (`Explored files...`), avec masquage fluide aux bords de l’en-tête, du sous-conteneur et de la zone de saisie.
+  - **Molette à l’extérieur de la superposition** : Le thread C# compilé dédié synchronisé au VBlank matériel via `DwmFlush()` (`120Hz / 144Hz / 165Hz / 240Hz+`) à 6 ancres concentriques (Micro / Near / Far avec désambiguïsation par priorité au mouvement) suit au pixel physique près aussi bien le **chat principal** que les **sous-zones de défilement imbriquées Level-2** (`Explored files...`), avec masquage fluide aux bords de l’en-tête, du sous-conteneur et de la zone de saisie.
   - Bouton **`Épingler`** (ou glisser l’en-tête) pour fixer à l’écran ; `Esc` ou `✕` pour fermer ; prise en charge native **`Per-Monitor DPI v2`** sur configurations multi-écrans à DPI mixte (y compris les écrans secondaires à coordonnées négatives).
 - **Panneau traducteur latéral minimaliste et moteurs multiples** :
   - Ouvrez **Thought Language** via `+` dans le panneau auxiliaire droit d’Antigravity pour **`⚡ Traduire la dernière`** en un clic ou coller librement du texte (`Ctrl + Enter`).
